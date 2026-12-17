@@ -10,6 +10,8 @@ import { renderAnalytics, setAnalyticsTarget } from "./ui_analytics.js";
 import {
   closeModal,
   handleQuickSyncClick,
+  openBooksModal,
+  openCompareModal,
   openEposModal,
   openExcelModal,
   openProductsModal,
@@ -38,6 +40,20 @@ function updateBrandSub() {
   const isAuto = !store.state.settings.referenceDate || store.state.settings.referenceDate === "auto";
   const el = document.getElementById("brandSub");
   if (el) el.textContent = `기준일 ${ref} (${weekdayKo(ref)})${isAuto ? "" : " · 고정"}`;
+  updateBookSelector();
+}
+
+function updateBookSelector() {
+  const sel = document.getElementById("bookSelect");
+  if (!sel) return;
+  const active = store.getActiveBook();
+  sel.innerHTML = store.books
+    .map(
+      (b) =>
+        `<option value="${b.id}" ${b.id === store.activeBookId ? "selected" : ""}>${b.isMain ? "☁ " : "💾 "}${b.name.replace(/</g, "&lt;")}</option>`
+    )
+    .join("");
+  sel.classList.toggle("is-sub", !active?.isMain);
 }
 
 function updateSyncIndicator(state, detail = "") {
@@ -114,15 +130,22 @@ const ctx = {
   openSettingsModal(tab) {
     openSettingsModal(ctx, tab);
   },
+  openBooksModal() {
+    openBooksModal(ctx);
+  },
+  openCompareModal(a, b) {
+    openCompareModal(ctx, a, b);
+  },
   async onLoadLocalSeed() {
     try {
-      toast("로컬 2026 시드 불러오는 중...", "info");
+      toast("메인 전산재고 불러오는 중...", "info");
       const data = await fetchLocalSeed();
       store.replaceAllData(data, {
         markAllDirty: true,
-        logSummary: `2026 시드 불러오기 (${Object.keys(data.months || {}).length}개월, ${data.products?.length || 0}품목)`,
+        targetBookId: "main",
+        logSummary: `메인 전산재고 불러오기 (${Object.keys(data.months || {}).length}개월, ${data.products?.length || 0}품목)`,
       });
-      toast("2026년 1~12월 전산재고를 불러왔습니다!", "ok");
+      toast("메인 전산재고(2026년 1~12월)를 불러왔습니다!", "ok");
     } catch (err) {
       toast(err.message, "err");
     }
@@ -177,10 +200,17 @@ async function bootstrap() {
   document.querySelectorAll("[data-action]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (btn.dataset.action === "products") openProductsModal(ctx);
+      if (btn.dataset.action === "compare") openCompareModal(ctx);
       if (btn.dataset.action === "settings") openSettingsModal(ctx, "cloud");
     });
   });
 
+  document.getElementById("bookSelect")?.addEventListener("change", (e) => {
+    store.switchBook(e.target.value);
+    toast(`[${store.getActiveBook().name}]로 전환했습니다.`);
+  });
+  document.getElementById("btnBooks")?.addEventListener("click", () => openBooksModal(ctx));
+  document.getElementById("btnCompare")?.addEventListener("click", () => openCompareModal(ctx));
   document.getElementById("btnEpos")?.addEventListener("click", () => openEposModal(ctx));
   document.getElementById("btnExcel")?.addEventListener("click", () => openExcelModal(ctx, "export"));
   document.getElementById("btnProducts")?.addEventListener("click", () => openProductsModal(ctx));

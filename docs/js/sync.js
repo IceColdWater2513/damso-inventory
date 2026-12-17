@@ -69,13 +69,13 @@ export async function pullAllFromCloud() {
   }
   store.replaceAllData(
     {
-      products: data.products || store.state.products,
+      products: data.products || store.getMainBook().products,
       settings: data.settings || {},
       months: data.months || {},
       weather: data.weather || {},
       auditLog: data.auditLog || [],
     },
-    { markAllDirty: false, logSummary: "" }
+    { markAllDirty: false, logSummary: "", targetBookId: "main" }
   );
   store.state.syncMeta.monthHashes = data.monthHashes || {};
   store.state.syncMeta.lastSyncAt = data.serverTime || new Date().toISOString();
@@ -83,12 +83,13 @@ export async function pullAllFromCloud() {
   return { empty: false, serverTime: data.serverTime, months: Object.keys(data.months || {}).length };
 }
 
-export async function pushAllToCloud(summary = "전체 데이터 클라우드 업로드") {
+export async function pushAllToCloud(summary = "메인 전산재고 전체 클라우드 업로드") {
   const st = store.state;
+  const main = store.getMainBook();
   const res = await gasPost("save_all", {
-    products: st.products,
+    products: main.products || [],
     settings: st.settings,
-    months: st.months,
+    months: main.months || {},
     weather: st.weather,
     source: "bulk",
     summary,
@@ -120,9 +121,10 @@ export async function pushDirtyToCloud({ force = false, source = "manual", summa
   _pushing = true;
   const conflicts = [];
   try {
+    const main = store.getMainBook();
     if (sm.dirtyMeta) {
       await gasPost("save_meta", {
-        products: store.state.products,
+        products: main.products || [],
         settings: store.state.settings,
         source,
         summary: summary || "품목/설정 변경",
@@ -132,7 +134,7 @@ export async function pushDirtyToCloud({ force = false, source = "manual", summa
 
     const monthsTodo = [...sm.dirtyMonths];
     for (const mk of monthsTodo) {
-      const mdata = store.state.months[mk];
+      const mdata = main.months?.[mk];
       if (!mdata) {
         sm.dirtyMonths = sm.dirtyMonths.filter((x) => x !== mk);
         continue;

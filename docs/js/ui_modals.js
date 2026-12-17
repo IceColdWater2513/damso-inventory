@@ -10,8 +10,9 @@ import {
   weekdayKo,
   weekdayOf,
 } from "./config.js";
-import { ensureMonth, store } from "./store.js";
+import { MAIN_BOOK_ID, ensureMonth, store } from "./store.js";
 import {
+  compareBooksInRange,
   diffParsedAgainstState,
   exportWorkbookToXlsx,
   parseWorkbookFromBuffer,
@@ -79,18 +80,24 @@ export function openExcelModal(ctx, initialTab = "export") {
     const months = Object.keys(store.state.months).sort();
     const hasData = store.state.products.length > 0 && months.length > 0;
     const refDate = store.getReferenceDate();
+    const activeBook = store.getActiveBook();
+    const safeBookName = (activeBook?.name || "전산재고").replace(/[\\/:*?"<>|]/g, "_");
 
     let content = "";
     if (activeTab === "export") {
       content = `
         <p style="margin-top:0;color:var(--muted);font-size:13px;">
-          기존 <b>2026년_전산재고.xlsx</b>와 동일한 양식(시트명, 품목별 색상, 입고 빨강/추가 파랑, 전월재고 노랑 및 시트 참조 수식, 일별 재고 수식, 월 재고 정산, 셀 메모)으로 내보냅니다.<br/>
+          현재 선택된 <b>[${escapeHtml(activeBook?.name || "메인 전산재고")}]</b>를 기존 전산재고 엑셀과 동일한 양식(품목 색상, 전월재고 수식, 일별 수식, 월 재고 정산, 셀 메모)으로 내보냅니다.<br/>
           <strong>하단의 일평균/주평균 행은 제외됩니다.</strong>
         </p>
         ${
           !hasData
             ? `<div class="banner banner-warn">내보낼 데이터가 없습니다.</div>`
             : `
+          <div class="form-row">
+            <label>저장할 파일명 (확장자 제외)</label>
+            <input type="text" id="exFileName" value="${escapeHtml(safeBookName)}_${refDate}" />
+          </div>
           <div class="form-row">
             <label>내보낼 월 선택</label>
             <div style="display:flex;flex-wrap:wrap;gap:6px;padding:8px;border:1px solid var(--border-soft);border-radius:8px;background:#f8fafc;">
@@ -165,7 +172,8 @@ export function openExcelModal(ctx, initialTab = "export") {
             includeCopySheet: b.querySelector("#exCopySheet").checked,
             allProductsPerSheet: b.querySelector("#exAllProds").checked,
           });
-          triggerDownload(blob, `담소_전산재고_${refDate}.xlsx`);
+          const fname = (b.querySelector("#exFileName")?.value || `${safeBookName}_${refDate}`).trim().replace(/[\\/:*?"<>|]/g, "_");
+          triggerDownload(blob, `${fname}.xlsx`);
           ctx.toast(`엑셀 내보내기 완료 (${chosen.length}개월)`, "ok");
         } catch (err) {
           ctx.toast(`내보내기 실패: ${err.message}`, "err");
@@ -175,11 +183,10 @@ export function openExcelModal(ctx, initialTab = "export") {
         }
       });
       b.querySelector("#exJsonBtn").addEventListener("click", () => {
-        const snap = structuredClone(store.state);
-        delete snap.settings.gasSecret;
-        delete snap.settings.gasUrl;
+        const snap = store.getBookStateSnapshot(store.activeBookId);
+        const fname = (b.querySelector("#exFileName")?.value || `${safeBookName}_${refDate}`).trim().replace(/[\\/:*?"<>|]/g, "_");
         const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
-        triggerDownload(blob, `담소_전산재고_백업_${refDate}.json`);
+        triggerDownload(blob, `${fname}.json`);
         ctx.toast("JSON 백업 다운로드 완료", "ok");
       });
     } else if (activeTab === "import" || activeTab === "diff") {
@@ -236,25 +243,29 @@ export function openExcelModal(ctx, initialTab = "export") {
     if (!parsed) return "";
     const sm = parsed.summary;
     if (activeTab === "import") {
+      const activeBook = store.getActiveBook();
+      const defaultSubName = parsedName.replace(/\.(xlsx|json)$/i, "") || "서브 전산재고";
       return `
         <div class="banner banner-ok">
           <div>
             <strong>파싱 완료:</strong> ${sm.monthCount}개월 (${sm.monthKeys[0]} ~ ${sm.monthKeys[sm.monthKeys.length - 1]}) ·
             품목 ${sm.productCount}개 · 셀 메모 ${sm.noteCount}건
-            ${diffRes ? ` · 현재 웹과 차이 ${diffRes.diffs.length}건` : ""}
+            ${diffRes ? ` · 현재 장부와 차이 ${diffRes.diffs.length}건` : ""}
           </div>
           ${diffRes && store.state.products.length ? `<button class="btn btn-sm" id="impGoDiff">차이 먼저 보기</button>` : ""}
         </div>
         <div class="form-row">
-          <label>가져올 월 선택</label>
+          <label>가져올 월 선택 (2024·2025년 추가 시 기존 2026년 데이터는 유지됩니다)</label>
           <div style="display:flex;flex-wrap:wrap;gap:6px;padding:8px;border:1px solid var(--border-soft);border-radius:8px;background:#f8fafc;">
             ${sm.monthKeys.map((m) => `<label style="cursor:pointer;"><input type="checkbox" class="imp-m" value="${m}" checked /> ${m}</label>`).join("")}
           </div>
         </div>
         <div class="toolbar" style="margin-top:12px;">
-          <button class="btn btn-primary" id="impApplyBtn">선택 월 가져오기 (웹에 덮어쓰기)</button>
+          <button class="btn btn-primary" id="impApplyBtn">현재 장부 [${escapeHtml(activeBook?.name || "메인 전산재고")}]에 병합 추가</button>
+          <input type="text" id="impSubName" value="${escapeHtml(defaultSubName)}" class="input-sm" placeholder="서브 장부 이름" style="min-width:160px;" />
+          <button class="btn btn-amber" id="impAsSubBtn">새 서브 전산재고로 저장</button>
         </div>
-        <div class="form-hint" style="margin-top:6px;">※ 기존에 등록해 둔 품목별 익스트림포스 코드·안전재고 설정은 그대로 유지됩니다.</div>
+        <div class="form-hint" style="margin-top:6px;">※ 2024·2025년 과거 데이터를 메인에 합쳐서 기온·명절 3개년 분석을 하려면 <b>[현재 장부에 병합 추가]</b>를, 별도로 보관·대조하려면 <b>[새 서브 전산재고로 저장]</b>을 선택하세요.</div>
       `;
     }
 
@@ -358,6 +369,16 @@ export function openExcelModal(ctx, initialTab = "export") {
         }
       );
       ctx.toast(`엑셀 가져오기 완료 (${chosen.length}개월)`, "ok");
+      closeModal();
+    });
+    b.querySelector("#impAsSubBtn")?.addEventListener("click", () => {
+      const chosen = [...b.querySelectorAll(".imp-m:checked")].map((c) => c.value);
+      if (!chosen.length) return ctx.toast("가져올 월을 선택하세요.", "warn");
+      const name = (b.querySelector("#impSubName")?.value || "").trim() || parsedName.replace(/\.xlsx$/i, "") || "서브 전산재고";
+      const subMonths = {};
+      for (const mk of chosen) subMonths[mk] = structuredClone(parsed.months[mk]);
+      store.createSubBook(name, { products: parsed.products, months: subMonths, switchTo: true });
+      ctx.toast(`서브 전산재고 [${name}] 생성 완료 (${chosen.length}개월)`, "ok");
       closeModal();
     });
     b.querySelector("#diffIgnZero")?.addEventListener("change", (e) => {
@@ -1124,7 +1145,7 @@ export function openSettingsModal(ctx, initialTab = "cloud") {
         </div>
         ${
           ctx.bridgeHealth?.hasLocalSeed
-            ? `<button class="btn btn-sm" id="stLoadSeed">⚡ 로컬 2026 시드(seed_2026.json) 다시 불러오기</button>`
+            ? `<button class="btn btn-sm" id="stLoadSeed">⚡ 메인 전산재고(로컬 원본) 다시 불러오기</button>`
             : ""
         }
       `;
@@ -1312,4 +1333,532 @@ export async function handleQuickSyncClick(ctx) {
     ctx.toast(`동기화 오류: ${err.message}`, "err");
     ctx.updateSyncIndicator("error", err.message);
   }
+}
+
+/* ============================================================================
+ * 5. 전산재고 장부 관리 (메인 + 서브 전산재고 이름변경 · 파일 저장 · 생성)
+ * ============================================================================ */
+export function openBooksModal(ctx) {
+  const render = () => {
+    store._syncActiveBookRef();
+    const books = store.books;
+    const refDate = store.getReferenceDate();
+
+    const rowsHtml = books
+      .map((b) => {
+        const mkeys = Object.keys(b.months || {}).sort();
+        const span = mkeys.length ? `${mkeys[0]} ~ ${mkeys[mkeys.length - 1]} (${mkeys.length}개월)` : "비어 있음";
+        const isActive = b.id === store.activeBookId;
+        return `
+          <tr class="${isActive ? "row-warn" : ""}" data-bid="${b.id}">
+            <td>
+              <strong>${escapeHtml(b.name)}</strong>
+              ${isActive ? `<span class="badge badge-blue" style="margin-left:4px;">현재 열림</span>` : ""}
+              <div style="font-size:11px;color:var(--muted);margin-top:2px;">
+                ${b.isMain ? "☁ 메인 (구글 시트 자동 동기화)" : "💾 서브 (로컬 보관 · 파일 저장 가능)"}
+              </div>
+            </td>
+            <td style="font-size:12px;">${span}<br/><span style="color:var(--muted);">품목 ${(b.products || []).length}개</span></td>
+            <td style="font-size:11.5px;color:var(--muted);">${escapeHtml((b.updatedAt || "").slice(0, 16))}</td>
+            <td>
+              <div class="toolbar" style="gap:4px;">
+                ${!isActive ? `<button class="btn btn-xs btn-primary bk-open">열기</button>` : ""}
+                <button class="btn btn-xs bk-rename">이름변경</button>
+                <button class="btn btn-xs bk-xlsx" title="이 장부 이름으로 엑셀(.xlsx) 저장">엑셀 저장</button>
+                <button class="btn btn-xs bk-json" title="이 장부 이름으로 JSON 백업 저장">JSON 저장</button>
+                <button class="btn btn-xs bk-clone">복제</button>
+                ${!b.isMain ? `<button class="btn btn-xs btn-danger bk-del">삭제</button>` : ""}
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    openModal({
+      title: `전산재고 장부 관리 (${books.length}개)`,
+      size: "lg",
+      html: `
+        <div class="toolbar" style="margin-bottom:12px;">
+          <button class="btn btn-primary btn-sm" id="bkCloneCur">+ 현재 장부 복제해 서브 만들기</button>
+          <button class="btn btn-sm" id="bkNewEmpty">+ 빈 서브 전산재고 만들기</button>
+          <button class="btn btn-amber btn-sm" id="bkFromFile">📂 엑셀/JSON 파일로 서브 만들기</button>
+          <button class="btn btn-sm" id="bkOpenCompare" style="margin-left:auto;">⚖️ 장부끼리 기간 대조</button>
+          <input type="file" id="bkFileInp" accept=".xlsx,.json" class="hidden" />
+        </div>
+        <div class="table-wrap" style="max-height:440px;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>장부 이름</th>
+                <th>기간 · 품목</th>
+                <th>최근 수정</th>
+                <th>작업 (이름변경 · 파일 저장)</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        <div class="form-hint" style="margin-top:10px;">
+          ※ <strong>서브 전산재고</strong>는 이름을 원하는 대로 바꾼 뒤 <b>[엑셀 저장]</b> 또는 <b>[JSON 저장]</b>을 누르면 그 이름 그대로 파일이 저장됩니다.<br/>
+          ※ 2024·2025년 엑셀을 메인에 합치려면 상단 <b>[엑셀·비교 → 가져오기]</b>에서 <b>[현재 장부에 병합 추가]</b>를, 별도 비교용으로 두려면 위 <b>[엑셀/JSON 파일로 서브 만들기]</b>를 사용하세요.
+        </div>
+      `,
+    });
+
+    const b = bodyEl();
+    b.querySelector("#bkCloneCur").addEventListener("click", () => {
+      const cur = store.getActiveBook();
+      const name = prompt("새 서브 전산재고 이름을 입력하세요:", `${cur.name} 사본_${refDate}`);
+      if (!name || !name.trim()) return;
+      store.createSubBook(name.trim(), { products: cur.products, months: cur.months, switchTo: true });
+      ctx.toast(`서브 전산재고 [${name.trim()}] 생성 완료!`, "ok");
+      render();
+    });
+
+    b.querySelector("#bkNewEmpty").addEventListener("click", () => {
+      const name = prompt("새 빈 서브 전산재고 이름을 입력하세요:", `서브 전산재고_${refDate}`);
+      if (!name || !name.trim()) return;
+      store.createSubBook(name.trim(), { products: [], months: {}, switchTo: true });
+      ctx.toast(`빈 서브 전산재고 [${name.trim()}] 생성 완료!`, "ok");
+      render();
+    });
+
+    const fileInp = b.querySelector("#bkFileInp");
+    b.querySelector("#bkFromFile").addEventListener("click", () => fileInp.click());
+    fileInp.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const defName = file.name.replace(/\.(xlsx|json)$/i, "");
+      const name = prompt("생성할 서브 전산재고 이름을 입력하세요:", defName);
+      if (!name || !name.trim()) return;
+      try {
+        if (file.name.toLowerCase().endsWith(".json")) {
+          const obj = JSON.parse(await file.text());
+          if (!obj.products || !obj.months) throw new Error("올바른 전산재고 JSON 파일이 아닙니다.");
+          store.createSubBook(name.trim(), { products: obj.products, months: obj.months, switchTo: true });
+        } else {
+          ctx.toast("엑셀 분석 중...", "info");
+          const parsed = await parseWorkbookFromBuffer(await file.arrayBuffer(), store.getMainBook().products || []);
+          store.createSubBook(name.trim(), { products: parsed.products, months: parsed.months, switchTo: true });
+        }
+        ctx.toast(`서브 전산재고 [${name.trim()}] 불러오기 완료!`, "ok");
+        render();
+      } catch (err) {
+        ctx.toast(`불러오기 실패: ${err.message}`, "err");
+      }
+    });
+
+    b.querySelector("#bkOpenCompare").addEventListener("click", () => openCompareModal(ctx));
+
+    b.querySelectorAll("tbody tr[data-bid]").forEach((tr) => {
+      const bid = tr.dataset.bid;
+      const book = store.getBook(bid);
+      if (!book) return;
+      const safeName = book.name.replace(/[\\/:*?"<>|]/g, "_");
+
+      tr.querySelector(".bk-open")?.addEventListener("click", () => {
+        store.switchBook(bid);
+        ctx.toast(`[${book.name}]로 전환했습니다.`, "ok");
+        closeModal();
+      });
+      tr.querySelector(".bk-rename")?.addEventListener("click", () => {
+        const next = prompt("새 장부 이름을 입력하세요:", book.name);
+        if (!next || !next.trim() || next.trim() === book.name) return;
+        store.renameBook(bid, next.trim());
+        ctx.toast(`이름을 [${next.trim()}]으로 변경했습니다.`, "ok");
+        render();
+      });
+      tr.querySelector(".bk-xlsx")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        const snap = store.getBookStateSnapshot(bid);
+        if (!Object.keys(snap.months).length) return ctx.toast("저장할 월 데이터가 없습니다.", "warn");
+        btn.disabled = true;
+        btn.textContent = "생성중...";
+        try {
+          const blob = await exportWorkbookToXlsx(snap);
+          triggerDownload(blob, `${safeName}.xlsx`);
+          ctx.toast(`[${safeName}.xlsx] 저장 완료!`, "ok");
+        } catch (err) {
+          ctx.toast(`엑셀 저장 실패: ${err.message}`, "err");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "엑셀 저장";
+        }
+      });
+      tr.querySelector(".bk-json")?.addEventListener("click", () => {
+        const snap = store.getBookStateSnapshot(bid);
+        const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
+        triggerDownload(blob, `${safeName}.json`);
+        ctx.toast(`[${safeName}.json] 저장 완료!`, "ok");
+      });
+      tr.querySelector(".bk-clone")?.addEventListener("click", () => {
+        const name = prompt("복제할 서브 전산재고 이름:", `${book.name} 사본`);
+        if (!name || !name.trim()) return;
+        store.createSubBook(name.trim(), { products: book.products, months: book.months, switchTo: false });
+        ctx.toast(`[${name.trim()}] 복제 완료!`, "ok");
+        render();
+      });
+      tr.querySelector(".bk-del")?.addEventListener("click", () => {
+        if (!confirm(`서브 전산재고 [${book.name}]를 삭제할까요?\n(필요하면 먼저 엑셀/JSON으로 저장해 두세요.)`)) return;
+        store.deleteSubBook(bid);
+        ctx.toast(`[${book.name}] 삭제됨`, "ok");
+        render();
+      });
+    });
+  };
+  render();
+}
+
+/* ============================================================================
+ * 6. 원하는 전산재고끼리 기간 설정 대조 (Compare)
+ * ============================================================================ */
+export function openCompareModal(ctx, initialA = null, initialB = null) {
+  store._syncActiveBookRef();
+  const refDate = store.getReferenceDate();
+  const books = store.books;
+
+  let sourceA = initialA || store.activeBookId || MAIN_BOOK_ID;
+  let sourceB = initialB || (books.find((b) => b.id !== sourceA)?.id || "__file_b__");
+  let fileBookA = null; // { name, products, months }
+  let fileBookB = null;
+  let startDate = `${refDate.slice(0, 7)}-01`;
+  let endDate = refDate;
+  let ignoreBlankZero = true;
+  let includeNotes = true;
+  let includeSettle = true;
+  let search = "";
+  let res = null;
+  let selectedIds = new Set();
+
+  const resolveSource = (src, fileObj) => {
+    if (src === "__file_a__" || src === "__file_b__") return fileObj;
+    return store.getBook(src);
+  };
+
+  const runCompare = () => {
+    const a = resolveSource(sourceA, fileBookA);
+    const b = resolveSource(sourceB, fileBookB);
+    if (!a || !b) {
+      res = null;
+      return;
+    }
+    res = compareBooksInRange(a, b, {
+      startDate,
+      endDate,
+      ignoreBlankZero,
+      includeNotes,
+      includeSettle,
+    });
+    selectedIds = new Set(res.diffs.map((d) => d.id));
+  };
+
+  const render = () => {
+    const bookList = store.books;
+    const objA = resolveSource(sourceA, fileBookA);
+    const objB = resolveSource(sourceB, fileBookB);
+    const nameA = objA ? objA.name : "(파일 선택 필요)";
+    const nameB = objB ? objB.name : "(파일 선택 필요)";
+
+    const q = search.trim().toLowerCase();
+    const filtered = (res?.diffs || []).filter(
+      (d) => !q || d.productName.toLowerCase().includes(q) || d.fieldLabel.includes(q) || d.date.includes(q)
+    );
+    const matchRate =
+      res && res.checkedCells > 0
+        ? (((res.checkedCells - res.diffs.filter((d) => d.kind !== "note").length) / res.checkedCells) * 100).toFixed(2)
+        : "100.00";
+
+    const buildOpts = (cur, fileKey, fileObj) => `
+      ${bookList
+        .map(
+          (bk) =>
+            `<option value="${bk.id}" ${cur === bk.id ? "selected" : ""}>${bk.isMain ? "☁ " : "💾 "}${escapeHtml(bk.name)} (${Object.keys(bk.months || {}).length}개월)</option>`
+        )
+        .join("")}
+      <option value="${fileKey}" ${cur === fileKey ? "selected" : ""}>📗 엑셀(.xlsx)/JSON 파일 직접 선택${fileObj ? `: ${escapeHtml(fileObj.name)}` : ""}</option>
+    `;
+
+    openModal({
+      title: "전산재고 기간 대조 (장부 ↔ 장부 / 엑셀)",
+      size: "lg",
+      html: `
+        <div class="form-grid" style="margin-bottom:10px;">
+          <div class="form-row">
+            <label>기준 전산재고 (A)</label>
+            <div class="toolbar" style="gap:4px;">
+              <select id="cmpA" style="flex:1;">${buildOpts(sourceA, "__file_a__", fileBookA)}</select>
+              ${sourceA === "__file_a__" ? `<button class="btn btn-sm" id="cmpPickA">파일 선택</button>` : ""}
+            </div>
+            <input type="file" id="cmpFileA" accept=".xlsx,.json" class="hidden" />
+          </div>
+          <div class="form-row">
+            <label>비교 전산재고 (B)</label>
+            <div class="toolbar" style="gap:4px;">
+              <select id="cmpB" style="flex:1;">${buildOpts(sourceB, "__file_b__", fileBookB)}</select>
+              ${sourceB === "__file_b__" ? `<button class="btn btn-sm" id="cmpPickB">파일 선택</button>` : ""}
+            </div>
+            <input type="file" id="cmpFileB" accept=".xlsx,.json" class="hidden" />
+          </div>
+        </div>
+
+        <div class="toolbar" style="margin-bottom:10px;padding:10px;background:#f8fafc;border:1px solid var(--border-soft);border-radius:8px;">
+          <label class="field-inline">시작일 <input type="date" id="cmpStart" value="${startDate}" class="input-sm" /></label>
+          <label class="field-inline">종료일 <input type="date" id="cmpEnd" value="${endDate}" class="input-sm" /></label>
+          <button class="btn btn-xs" data-preset="month">이번 달</button>
+          <button class="btn btn-xs" data-preset="7d">최근 7일</button>
+          <button class="btn btn-xs" data-preset="30d">최근 30일</button>
+          <button class="btn btn-xs" data-preset="year">올해 전체</button>
+          <button class="btn btn-xs" data-preset="all">전체 기간</button>
+          <button class="btn btn-primary btn-sm" id="cmpRun" style="margin-left:auto;">🔍 기간 대조 실행</button>
+        </div>
+
+        <div class="toolbar" style="margin-bottom:10px;">
+          <label class="field-inline" style="cursor:pointer;"><input type="checkbox" id="cmpIgnZ" ${ignoreBlankZero ? "checked" : ""} /> 빈칸 ↔ 0 무시</label>
+          <label class="field-inline" style="cursor:pointer;"><input type="checkbox" id="cmpSettle" ${includeSettle ? "checked" : ""} /> 월 정산 포함</label>
+          <label class="field-inline" style="cursor:pointer;"><input type="checkbox" id="cmpNotes" ${includeNotes ? "checked" : ""} /> 메모 포함</label>
+          <input type="text" id="cmpSearch" value="${escapeHtml(search)}" placeholder="품목/날짜 검색..." class="input-sm" style="margin-left:auto;width:150px;" />
+        </div>
+
+        ${
+          !res
+            ? `<div class="banner banner-info">비교할 두 전산재고와 기간을 선택한 뒤 <b>[기간 대조 실행]</b>을 눌러주세요. (서브 전산재고가 없으면 비교 대상 B에서 엑셀 파일을 직접 골라도 바로 대조됩니다.)</div>`
+            : `
+          <div class="toolbar" style="margin-bottom:10px;">
+            <span class="badge ${res.diffs.length ? "badge-warn" : "badge-ok"}">
+              ${res.diffs.length ? `차이 ${res.diffs.length}건 발견 (일치율 ${matchRate}%)` : `✅ 지정 기간 완전 일치! (${res.checkedCells.toLocaleString()}셀 점검)`}
+            </span>
+            ${res.onlyInAProducts.length ? `<span class="badge badge-idle">A에만 있는 품목 ${res.onlyInAProducts.length}개</span>` : ""}
+            ${res.onlyInBProducts.length ? `<span class="badge badge-blue">B에만 있는 품목 ${res.onlyInBProducts.length}개</span>` : ""}
+            ${res.diffs.length ? `<button class="btn btn-xs" id="cmpCsv" style="margin-left:auto;">📄 대조 결과 CSV 저장</button>` : ""}
+          </div>
+          ${
+            filtered.length
+              ? `
+            <div class="table-wrap" style="max-height:330px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:28px;"><input type="checkbox" id="cmpAll" ${filtered.every((d) => selectedIds.has(d.id)) ? "checked" : ""} /></th>
+                    <th>날짜</th>
+                    <th>품목</th>
+                    <th>항목</th>
+                    <th class="num">A: ${escapeHtml(nameA.slice(0, 14))}</th>
+                    <th class="num">B: ${escapeHtml(nameB.slice(0, 14))}</th>
+                    <th class="num">차이 (B−A)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filtered
+                    .slice(0, 500)
+                    .map((d) => {
+                      const isNote = d.kind === "note";
+                      const delta =
+                        !isNote && (typeof d.valA === "number" || typeof d.valB === "number")
+                          ? (Number(d.valB) || 0) - (Number(d.valA) || 0)
+                          : null;
+                      return `<tr>
+                        <td><input type="checkbox" class="cmp-cb" value="${escapeHtml(d.id)}" ${selectedIds.has(d.id) ? "checked" : ""} /></td>
+                        <td><strong>${d.date}</strong>${d.kind === "settle" ? " (정산)" : ""}</td>
+                        <td><strong>${escapeHtml(d.productName)}</strong></td>
+                        <td>${d.fieldLabel}</td>
+                        <td class="num" style="color:var(--muted);">${isNote ? escapeHtml(d.valA || "(없음)") : d.valA === null ? "(빈칸)" : fmtNum(d.valA)}</td>
+                        <td class="num" style="font-weight:800;color:var(--navy);">${isNote ? escapeHtml(d.valB || "(없음)") : d.valB === null ? "(빈칸)" : fmtNum(d.valB)}</td>
+                        <td class="num">${delta !== null ? `<span class="${delta > 0 ? "pct-up" : "pct-down"}">${delta > 0 ? "+" : ""}${fmtNum(delta)}</span>` : ""}</td>
+                      </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+            ${filtered.length > 500 ? `<div class="form-hint">상위 500건만 표시 중입니다. (전체 CSV 저장/반영은 모두 포함)</div>` : ""}
+            <div class="toolbar" style="margin-top:12px;">
+              ${
+                sourceA !== "__file_a__"
+                  ? `<button class="btn btn-primary btn-sm" id="cmpBtoA">선택 항목(${selectedIds.size}건)을 B → A[${escapeHtml(nameA)}]로 반영</button>`
+                  : ""
+              }
+              ${
+                sourceB !== "__file_b__"
+                  ? `<button class="btn btn-amber btn-sm" id="cmpAtoB">선택 항목(${selectedIds.size}건)을 A → B[${escapeHtml(nameB)}]로 반영</button>`
+                  : ""
+              }
+            </div>
+          `
+              : ""
+          }
+        `
+        }
+      `,
+    });
+
+    const b = bodyEl();
+    const loadFileInto = async (file, which) => {
+      try {
+        let obj;
+        if (file.name.toLowerCase().endsWith(".json")) {
+          const parsed = JSON.parse(await file.text());
+          obj = { name: file.name, products: parsed.products || [], months: parsed.months || {} };
+        } else {
+          ctx.toast("엑셀 분석 중...", "info");
+          const parsed = await parseWorkbookFromBuffer(await file.arrayBuffer(), store.getMainBook().products || []);
+          obj = { name: file.name, products: parsed.products, months: parsed.months };
+        }
+        if (which === "A") fileBookA = obj;
+        else fileBookB = obj;
+        runCompare();
+        render();
+      } catch (err) {
+        ctx.toast(`파일 읽기 실패: ${err.message}`, "err");
+      }
+    };
+
+    b.querySelector("#cmpA").addEventListener("change", (e) => {
+      sourceA = e.target.value;
+      if (sourceA === "__file_a__" && !fileBookA) b.querySelector("#cmpFileA").click();
+      else { runCompare(); render(); }
+    });
+    b.querySelector("#cmpB").addEventListener("change", (e) => {
+      sourceB = e.target.value;
+      if (sourceB === "__file_b__" && !fileBookB) b.querySelector("#cmpFileB").click();
+      else { runCompare(); render(); }
+    });
+    b.querySelector("#cmpPickA")?.addEventListener("click", () => b.querySelector("#cmpFileA").click());
+    b.querySelector("#cmpPickB")?.addEventListener("click", () => b.querySelector("#cmpFileB").click());
+    b.querySelector("#cmpFileA").addEventListener("change", (e) => { if (e.target.files?.[0]) loadFileInto(e.target.files[0], "A"); });
+    b.querySelector("#cmpFileB").addEventListener("change", (e) => { if (e.target.files?.[0]) loadFileInto(e.target.files[0], "B"); });
+
+    b.querySelector("#cmpStart").addEventListener("change", (e) => { startDate = e.target.value; });
+    b.querySelector("#cmpEnd").addEventListener("change", (e) => { endDate = e.target.value; });
+    b.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.dataset.preset;
+        if (k === "month") { startDate = `${refDate.slice(0, 7)}-01`; endDate = refDate; }
+        else if (k === "7d") { startDate = addDays(refDate, -6); endDate = refDate; }
+        else if (k === "30d") { startDate = addDays(refDate, -29); endDate = refDate; }
+        else if (k === "year") { startDate = `${refDate.slice(0, 4)}-01-01`; endDate = `${refDate.slice(0, 4)}-12-31`; }
+        else { startDate = ""; endDate = ""; }
+        runCompare();
+        render();
+      });
+    });
+
+    b.querySelector("#cmpRun").addEventListener("click", () => {
+      if (!resolveSource(sourceA, fileBookA) || !resolveSource(sourceB, fileBookB)) {
+        return ctx.toast("비교할 두 전산재고를 먼저 선택하세요.", "warn");
+      }
+      runCompare();
+      render();
+    });
+    b.querySelector("#cmpIgnZ").addEventListener("change", (e) => { ignoreBlankZero = e.target.checked; runCompare(); render(); });
+    b.querySelector("#cmpSettle").addEventListener("change", (e) => { includeSettle = e.target.checked; runCompare(); render(); });
+    b.querySelector("#cmpNotes").addEventListener("change", (e) => { includeNotes = e.target.checked; runCompare(); render(); });
+
+    const sInp = b.querySelector("#cmpSearch");
+    const applySearch = () => {
+      search = sInp.value;
+      const pos = sInp.selectionStart ?? search.length;
+      render();
+      const el = bodyEl().querySelector("#cmpSearch");
+      if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+    };
+    sInp?.addEventListener("input", (e) => { if (!e.isComposing) applySearch(); });
+    sInp?.addEventListener("compositionend", applySearch);
+
+    b.querySelector("#cmpAll")?.addEventListener("change", (e) => {
+      filtered.forEach((d) => (e.target.checked ? selectedIds.add(d.id) : selectedIds.delete(d.id)));
+      render();
+    });
+    b.querySelectorAll(".cmp-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        if (cb.checked) selectedIds.add(cb.value);
+        else selectedIds.delete(cb.value);
+        const btn1 = b.querySelector("#cmpBtoA");
+        const btn2 = b.querySelector("#cmpAtoB");
+        if (btn1) btn1.textContent = `선택 항목(${selectedIds.size}건)을 B → A[${nameA}]로 반영`;
+        if (btn2) btn2.textContent = `선택 항목(${selectedIds.size}건)을 A → B[${nameB}]로 반영`;
+      });
+    });
+
+    b.querySelector("#cmpCsv")?.addEventListener("click", () => {
+      const lines = [["날짜", "월", "품목", "항목", `A(${nameA})`, `B(${nameB})`, "차이(B-A)"].join(",")];
+      for (const d of res.diffs) {
+        const delta = d.kind !== "note" ? (Number(d.valB) || 0) - (Number(d.valA) || 0) : "";
+        const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+        lines.push([d.date, d.month, esc(d.productName), esc(d.fieldLabel), esc(d.valA ?? ""), esc(d.valB ?? ""), delta].join(","));
+      }
+      const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+      triggerDownload(blob, `전산재고_대조_${startDate || "전체"}_${endDate || "전체"}.csv`);
+      ctx.toast("대조 결과 CSV 저장 완료!", "ok");
+    });
+
+    const applyDirection = (dir) => {
+      if (!selectedIds.size) return ctx.toast("반영할 항목을 선택하세요.", "warn");
+      const targetBookId = dir === "BtoA" ? sourceA : sourceB;
+      const srcObj = dir === "BtoA" ? objB : objA;
+      const toApply = res.diffs.filter((d) => selectedIds.has(d.id));
+      const touched = new Set();
+
+      store.mutateBook(
+        targetBookId,
+        (target) => {
+          const byNorm = new Map((target.products || []).map((p) => [p.name.replace(/\s+/g, "").toLowerCase(), p]));
+          for (const d of toApply) {
+            const val = dir === "BtoA" ? d.valB : d.valA;
+            let pid = dir === "BtoA" ? d.pidA : d.pidB;
+            if (!pid) {
+              const nk = d.productName.replace(/\s+/g, "").toLowerCase();
+              let ex = byNorm.get(nk);
+              if (!ex) {
+                const srcP = (srcObj.products || []).find((p) => p.name.replace(/\s+/g, "").toLowerCase() === nk);
+                ex = srcP ? structuredClone(srcP) : { id: "p" + Date.now().toString(36).slice(-4), name: d.productName, color: "#E2E8F0", category: "기타", active: true };
+                if (target.products.some((p) => p.id === ex.id)) ex.id = "p" + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 4);
+                target.products.push(ex);
+                byNorm.set(nk, ex);
+              }
+              pid = ex.id;
+            }
+            const m = ensureMonth(target, d.month);
+            touched.add(d.month);
+            if (d.kind === "note") {
+              const nk = `${d.rowType}:${pid}:${d.field}`;
+              if (!val) delete m.notes[nk];
+              else m.notes[nk] = val;
+            } else if (d.kind === "settle") {
+              const cur = m.settlement[pid] ? [...m.settlement[pid]] : [null, null];
+              cur[d.field === "in" ? 0 : 1] = val;
+              if (cur[0] === null && cur[1] === null) delete m.settlement[pid];
+              else m.settlement[pid] = cur;
+            } else {
+              if (!m.days[d.rowType]) m.days[d.rowType] = {};
+              const cur = m.days[d.rowType][pid] ? [...m.days[d.rowType][pid]] : [null, null, null];
+              const idx = d.field === "in" ? 0 : d.field === "out" ? 1 : 2;
+              cur[idx] = val;
+              if (cur[0] === null && cur[1] === null && cur[2] === null) delete m.days[d.rowType][pid];
+              else m.days[d.rowType][pid] = cur;
+            }
+          }
+        },
+        {
+          dirtyMonths: [...touched],
+          dirtyMeta: true,
+          log: {
+            source: "compare",
+            summary: `대조 반영 (${dir === "BtoA" ? `${nameB} → ${nameA}` : `${nameA} → ${nameB}`}, ${toApply.length}건)`,
+          },
+        }
+      );
+      ctx.toast(`${toApply.length}건을 반영했습니다.`, "ok");
+      runCompare();
+      render();
+    };
+
+    b.querySelector("#cmpBtoA")?.addEventListener("click", () => applyDirection("BtoA"));
+    b.querySelector("#cmpAtoB")?.addEventListener("click", () => applyDirection("AtoB"));
+  };
+
+  if (resolveSource(sourceA, fileBookA) && resolveSource(sourceB, fileBookB)) {
+    runCompare();
+  }
+  render();
 }

@@ -69,6 +69,21 @@ export function renderLedger(container, ctx) {
   if (!allMonths.includes(curMk)) allMonths.push(curMk);
   allMonths.sort();
 
+  const monthsByYear = new Map();
+  for (const m of allMonths) {
+    const yr = m.slice(0, 4);
+    if (!monthsByYear.has(yr)) monthsByYear.set(yr, []);
+    monthsByYear.get(yr).push(m);
+  }
+  const monthOptionsHtml = [...monthsByYear.entries()]
+    .map(
+      ([yr, list]) =>
+        `<optgroup label="${yr}년">${list
+          .map((m) => `<option value="${m}" ${m === curMk ? "selected" : ""}>${m}</option>`)
+          .join("")}</optgroup>`
+    )
+    .join("");
+
   const isMobile = window.innerWidth <= 820;
   const cardCls = isMobile && ui.mobileCardMode ? "mobile-card-mode" : "";
 
@@ -78,7 +93,7 @@ export function renderLedger(container, ctx) {
         <div class="toolbar">
           <button class="btn btn-sm" id="lPrevM" title="이전 달">◀</button>
           <select id="lMonthSel" class="input-sm" style="font-weight:800;font-size:13.5px;">
-            ${allMonths.map((m) => `<option value="${m}" ${m === curMk ? "selected" : ""}>${m}</option>`).join("")}
+            ${monthOptionsHtml}
           </select>
           <button class="btn btn-sm" id="lNextM" title="다음 달">▶</button>
           <button class="btn btn-sm" id="lAddM" title="새 월 시트 생성">+ 월 추가</button>

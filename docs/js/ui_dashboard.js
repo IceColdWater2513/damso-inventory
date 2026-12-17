@@ -39,18 +39,18 @@ export function renderDashboard(container, ctx) {
           </p>
           <div class="onboard-grid">
             ${
-              ctx.bridgeHealth?.hasLocalSeed
+              ctx.bridgeHealth?.hasLocalSeed && store.isMainActive()
                 ? `<div class="onboard-card featured" data-ob="seed">
                     <div style="font-size:22px;">⚡</div>
-                    <h4>2026 시드 1클릭 불러오기</h4>
-                    <span>업로드하신 2026년_전산재고.xlsx(1~12월, 48품목, 메모 17건, 잔고 100% 검증 완료)를 즉시 불러옵니다.</span>
+                    <h4>메인 전산재고 불러오기</h4>
+                    <span>2026년 원본 데이터(1~12월, 48품목, 메모 17건, 잔고 검증 완료)를 메인 전산재고로 즉시 불러옵니다.</span>
                   </div>`
                 : ""
             }
             <div class="onboard-card" data-ob="excel">
               <div style="font-size:22px;">📗</div>
               <h4>엑셀 파일(.xlsx) 올리기</h4>
-              <span>2026년_전산재고.xlsx를 그대로 끌어다 놓으면 모든 월·메모·정산이 자동 반영됩니다.</span>
+              <span>2024·2025·2026년 전산재고 엑셀을 끌어다 놓으면 모든 월·메모·정산이 자동 반영됩니다.</span>
             </div>
             <div class="onboard-card" data-ob="cloud">
               <div style="font-size:22px;">☁️</div>
@@ -124,9 +124,25 @@ export function renderDashboard(container, ctx) {
 
   const todayMissing = missingDays.find((d) => d.isToday);
   const wxCount = Object.keys(state.weather || {}).length;
+  const activeBook = store.getActiveBook();
 
   container.innerHTML = `
     <div class="container">
+      ${
+        !store.isMainActive()
+          ? `<div class="banner banner-info">
+              <div>
+                <strong>📂 서브 전산재고 작업 중: [${escapeHtml(activeBook.name)}]</strong>
+                <span style="margin-left:6px;font-size:12px;">(로컬 보관 · 원하는 이름으로 파일 저장 가능 · 구글 시트는 메인 전산재고만 자동 동기화)</span>
+              </div>
+              <div class="toolbar">
+                <button class="btn btn-sm btn-primary" id="dashSubSave">파일로 저장</button>
+                <button class="btn btn-sm" id="dashSubCompare">메인 전산재고와 대조</button>
+                <button class="btn btn-sm" id="dashGoMain">메인으로 전환</button>
+              </div>
+            </div>`
+          : ""
+      }
       ${
         todayMissing
           ? `<div class="banner banner-warn">
@@ -304,6 +320,9 @@ export function renderDashboard(container, ctx) {
   `;
 
   // Bind events
+  container.querySelector("#dashSubSave")?.addEventListener("click", () => ctx.openBooksModal());
+  container.querySelector("#dashSubCompare")?.addEventListener("click", () => ctx.openCompareModal("main", activeBook.id));
+  container.querySelector("#dashGoMain")?.addEventListener("click", () => store.switchBook("main"));
   container.querySelector("#dashGoEpos")?.addEventListener("click", () => ctx.openEposModal(refDate, refDate));
   container.querySelector("#dashGoRange")?.addEventListener("click", () => {
     const oldest = missingDays[missingDays.length - 1]?.date || refDate;

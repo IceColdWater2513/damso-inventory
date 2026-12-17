@@ -455,10 +455,17 @@ export async function parseWorkbookFromBuffer(arrayBuffer, existingProducts = []
   }
 
   const existingByNorm = new Map(existingProducts.map((p) => [normName(p.name), p]));
+  const usedIds = new Set(existingProducts.map((p) => p.id));
   const parsedProducts = [];
   const nameNormToPid = new Map();
 
   let nextPidNum = existingProducts.length + 1;
+  const allocPid = () => {
+    let cand = `p${String(nextPidNum++).padStart(2, "0")}`;
+    while (usedIds.has(cand)) cand = `p${String(nextPidNum++).padStart(2, "0")}`;
+    usedIds.add(cand);
+    return cand;
+  };
   const registerProduct = (rawName, color, monthKey) => {
     const clean = String(rawName).trim().replace(/\s*\n\s*/g, " ");
     const nk = normName(clean);
@@ -469,7 +476,7 @@ export async function parseWorkbookFromBuffer(arrayBuffer, existingProducts = []
       pid = ex.id;
       parsedProducts.push(structuredClone(ex));
     } else {
-      pid = `p${String(nextPidNum++).padStart(2, "0")}`;
+      pid = allocPid();
       const packMatch = clean.match(/\*(\d+)\s*$/);
       parsedProducts.push({
         id: pid,
@@ -635,6 +642,151 @@ export async function parseWorkbookFromBuffer(arrayBuffer, existingProducts = []
       noteCount: totalNotes,
     },
   };
+}
+
+/**
+ * 두 전산재고(장부 A vs 장부 B 또는 엑셀)를 지정 기간(startDate ~ endDate)으로 정밀 대조.
+ * bookA / bookB 형태: { products: [...], months: {...} }
+ */
+export function compareBooksInRange(
+  bookA,
+  bookB,
+  {
+    startDate = "",
+    endDate = "",
+    ignoreBlankZero = true,
+    includeNotes = true,
+    includeSettle = true,
+  } = {}
+) {
+  const diffs = [];
+  const aByNorm = new Map((bookA.products || []).map((p) => [normName(p.name), p]));
+  const bByNorm = new Map((bookB.products || []).map((p) => [normName(p.name), p]));
+  const allNorms = [...new Set([...aByNorm.keys(), ...bByNorm.keys()])];
+
+  const onlyInAProducts = allNorms.filter((k) => aByNorm.has(k) && !bByNorm.has(k)).map((k) => aByNorm.get(k));
+  const onlyInBProducts = allNorms.filter((k) => !aByNorm.has(k) && bByNorm.has(k)).map((k) => bByNorm.get(k));
+
+  const eq = (a, b) => {
+    const na = a === undefined ? null : a;
+    const nb = b === undefined ? null : b;
+    if (na === nb) return true;
+    if (ignoreBlankZero && ((na === null && nb === 0) || (na === 0 && nb === null))) return true;
+    if (typeof na === "number" && typeof nb === "number") return Math.abs(na - nb) < 1e-6;
+    return false;
+  };
+
+  const allMonths = [...new Set([...Object.keys(bookA.months || {}), ...Object.keys(bookB.months || {})])].sort();
+  const startMk = startDate ? `${startDate.slice(0, 4)}.${startDate.slice(5, 7)}` : "";
+  const endMk = endDate ? `${endDate.slice(0, 4)}.${endDate.slice(5, 7)}` : "";
+
+  let checkedCells = 0;
+
+  for (const mk of allMonths) {
+    if (startMk && mk < startMk) continue;
+    if (endMk && mk > endMk) continue;
+
+    const ma = bookA.months?.[mk];
+    const mb = bookB.months?.[mk];
+    const dim = daysInMonth(mk);
+
+    for (const nk of allNorms) {
+      const pa = aByNorm.get(nk);
+      const pb = bByNorm.get(nk);
+      const pname = (pa || pb).name;
+      const pidA = pa?.id || null;
+      const pidB = pb?.id || null;
+
+      // Daily rows within [startDate, endDate]
+      for (let d = 1; d <= dim; d++) {
+        const iso = isoFromMonthDay(mk, d);
+        if (startDate && iso < startDate) continue;
+        if (endDate && iso > endDate) continue;
+
+        const dk = pad2(d);
+        const ra = pidA && ma?.days?.[dk]?.[pidA] ? ma.days[dk][pidA] : [null, null, null];
+        const rb = pidB && mb?.days?.[dk]?.[pidB] ? mb.days[dk][pidB] : [null, null, null];
+
+        ["in", "out", "add"].forEach((f, idx) => {
+          checkedCells++;
+          if (!eq(ra[idx], rb[idx])) {
+            diffs.push({
+              id: `${mk}:${dk}:${nk}:${f}`,
+              date: iso,
+              month: mk,
+              rowType: dk,
+              rowLabel: `${Number(mk.slice(5))}/${d}`,
+              pidA,
+              pidB,
+              productName: pname,
+              field: f,
+              fieldLabel: f === "in" ? "입고" : f === "out" ? "출고" : "추가",
+              valA: ra[idx],
+              valB: rb[idx],
+              kind: "daily",
+            });
+          }
+        });
+
+        if (includeNotes) {
+          ["in", "out", "add", "stk"].forEach((f) => {
+            const na = (pidA && ma?.notes?.[`${dk}:${pidA}:${f}`]) || "";
+            const nb = (pidB && mb?.notes?.[`${dk}:${pidB}:${f}`]) || "";
+            if (na !== nb) {
+              diffs.push({
+                id: `${mk}:note:${dk}:${nk}:${f}`,
+                date: iso,
+                month: mk,
+                rowType: dk,
+                rowLabel: `${Number(mk.slice(5))}/${d}`,
+                pidA,
+                pidB,
+                productName: pname,
+                field: f,
+                fieldLabel: "메모",
+                valA: na || null,
+                valB: nb || null,
+                kind: "note",
+              });
+            }
+          });
+        }
+      }
+
+      // Settlement (include if month's last day is inside range or no endDate)
+      const monthEndIso = isoFromMonthDay(mk, dim);
+      const settleInRange = (!startDate || monthEndIso >= startDate) && (!endDate || monthEndIso <= endDate);
+      if (includeSettle && settleInRange) {
+        const sa = pidA && ma?.settlement?.[pidA] ? ma.settlement[pidA] : [null, null];
+        const sb = pidB && mb?.settlement?.[pidB] ? mb.settlement[pidB] : [null, null];
+        [
+          ["in", 0, "정산+"],
+          ["add", 1, "정산-"],
+        ].forEach(([f, idx, lbl]) => {
+          checkedCells++;
+          if (!eq(sa[idx], sb[idx])) {
+            diffs.push({
+              id: `${mk}:settle:${nk}:${f}`,
+              date: monthEndIso,
+              month: mk,
+              rowType: "settle",
+              rowLabel: "월정산",
+              pidA,
+              pidB,
+              productName: pname,
+              field: f,
+              fieldLabel: lbl,
+              valA: sa[idx],
+              valB: sb[idx],
+              kind: "settle",
+            });
+          }
+        });
+      }
+    }
+  }
+
+  return { diffs, checkedCells, onlyInAProducts, onlyInBProducts };
 }
 
 /** 업로드된 엑셀과 현재 웹 상태의 차이 비교 */

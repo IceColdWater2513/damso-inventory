@@ -21,6 +21,7 @@ import {
 
 const ui = {
   target: "ALL", // "ALL" | "CAT:..." | pid
+  yearFilter: "ALL", // "ALL" | "2026" | "2025" | "2024"
   horizon: 14,
   includeAdd: false,
   forecastMap: {},
@@ -58,10 +59,26 @@ export function renderAnalytics(container, ctx) {
 
   const ledgers = computeAllLedgers(state);
   const snapshot = getStockSnapshot(state, ledgers, refDate);
+  const availYears = [...new Set(Object.keys(state.months).map((m) => m.slice(0, 4)))].sort().reverse();
+  if (ui.yearFilter !== "ALL" && !availYears.includes(ui.yearFilter)) ui.yearFilter = "ALL";
+
+  // Build filtered state view if a specific year is selected (forecast still uses full state up to refDate)
+  const analysisState =
+    ui.yearFilter === "ALL"
+      ? state
+      : {
+          ...state,
+          months: Object.fromEntries(
+            Object.entries(state.months).filter(([mk]) => mk.startsWith(ui.yearFilter + "."))
+          ),
+        };
   const fc = forecastOutbound(state, ui.target, refDate, ui.forecastMap, ui.horizon, {
     includeAdd: ui.includeAdd,
   });
-  const an = fc.analysis;
+  const an =
+    ui.yearFilter === "ALL"
+      ? fc.analysis
+      : analyzeOutbound(analysisState, ui.target, { includeAdd: ui.includeAdd, upToDate: refDate });
 
   // Compute target's starting stock & scheduled inbound if single product selected
   const isSingle = !ui.target.startsWith("CAT:") && ui.target !== "ALL";
@@ -150,6 +167,13 @@ export function renderAnalytics(container, ctx) {
                   )
                   .join("")}
               </optgroup>
+            </select>
+          </label>
+          <label class="field-inline">
+            분석 연도
+            <select id="aYear" class="input-sm">
+              <option value="ALL" ${ui.yearFilter === "ALL" ? "selected" : ""}>전체 연도 (${availYears.length}개년)</option>
+              ${availYears.map((y) => `<option value="${y}" ${ui.yearFilter === y ? "selected" : ""}>${y}년만</option>`).join("")}
             </select>
           </label>
           <label class="field-inline">
@@ -274,6 +298,10 @@ export function renderAnalytics(container, ctx) {
   });
   container.querySelector("#aTarget").addEventListener("change", (e) => {
     ui.target = e.target.value;
+    renderAnalytics(container, ctx);
+  });
+  container.querySelector("#aYear")?.addEventListener("change", (e) => {
+    ui.yearFilter = e.target.value;
     renderAnalytics(container, ctx);
   });
   container.querySelector("#aHorizon").addEventListener("change", (e) => {

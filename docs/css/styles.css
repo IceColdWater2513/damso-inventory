@@ -245,6 +245,35 @@ html, body {
   background: rgba(255, 255, 255, 0.22);
 }
 
+.book-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.book-select {
+  background: rgba(255, 255, 255, 0.14) !important;
+  border: 1px solid rgba(255, 255, 255, 0.28) !important;
+  color: #fff !important;
+  font-size: 12.5px !important;
+  font-weight: 700;
+  padding: 5px 8px !important;
+  border-radius: 7px;
+  max-width: 165px;
+  cursor: pointer;
+}
+
+.book-select option {
+  background: #1e293b;
+  color: #fff;
+}
+
+.book-select.is-sub {
+  background: rgba(245, 158, 11, 0.28) !important;
+  border-color: #fbbf24 !important;
+  color: #fef3c7 !important;
+}
+
 .icon-btn {
   background: transparent;
   border: none;

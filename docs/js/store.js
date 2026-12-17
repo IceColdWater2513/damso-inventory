@@ -1,4 +1,4 @@
-/** IndexedDB 기반 영구 로컬 저장소 + 전역 상태 + Undo/Redo + 감사 로그 */
+/** IndexedDB 기반 영구 로컬 저장소 + 다중 전산재고(메인 + 서브) + Undo/Redo + 감사 로그 */
 
 import { DEFAULT_SETTINGS, todayIso, monthKeyFromIso } from "./config.js";
 
@@ -6,7 +6,11 @@ const DB_NAME = "damso_inventory_db";
 const DB_VERSION = 1;
 const STORE_KV = "kv";
 const STATE_KEY = "app_state_v1";
+const BOOKS_KEY = "app_books_v2";
 const CLIENT_ID_KEY = "damso_inv_client_id";
+
+export const MAIN_BOOK_ID = "main";
+export const DEFAULT_MAIN_NAME = "메인 전산재고";
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -58,7 +62,7 @@ export function getClientId() {
 
 export function createEmptyState() {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     settings: { ...DEFAULT_SETTINGS },
     products: [],
     months: {},
@@ -92,9 +96,25 @@ export function ensureMonth(state, monthKey) {
   return m;
 }
 
+function nowStamp() {
+  return new Date().toISOString().replace("T", " ").slice(0, 19);
+}
+
 class Store {
   constructor() {
     this.state = createEmptyState();
+    this.books = [
+      {
+        id: MAIN_BOOK_ID,
+        name: DEFAULT_MAIN_NAME,
+        isMain: true,
+        createdAt: nowStamp(),
+        updatedAt: nowStamp(),
+        products: [],
+        months: {},
+      },
+    ];
+    this.activeBookId = MAIN_BOOK_ID;
     this.listeners = new Set();
     this.undoStack = [];
     this.redoStack = [];
@@ -117,14 +137,210 @@ class Store {
           },
         };
       }
+      const savedBooks = await idbGet(BOOKS_KEY);
+      if (savedBooks && Array.isArray(savedBooks.books) && savedBooks.books.length) {
+        this.books = savedBooks.books;
+        this.activeBookId = savedBooks.activeBookId || MAIN_BOOK_ID;
+        if (!this.books.some((b) => b.id === MAIN_BOOK_ID)) {
+          this.books.unshift({
+            id: MAIN_BOOK_ID,
+            name: DEFAULT_MAIN_NAME,
+            isMain: true,
+            createdAt: nowStamp(),
+            updatedAt: nowStamp(),
+            products: structuredClone(this.state.products),
+            months: structuredClone(this.state.months),
+          });
+        }
+        // Keep activeBook in sync with this.state
+        const active = this.getActiveBook();
+        this.state.products = active.products || [];
+        this.state.months = active.months || {};
+      } else {
+        // Migrate v1 single-book state into books[0] (메인 전산재고)
+        this.books = [
+          {
+            id: MAIN_BOOK_ID,
+            name: DEFAULT_MAIN_NAME,
+            isMain: true,
+            createdAt: nowStamp(),
+            updatedAt: nowStamp(),
+            products: this.state.products,
+            months: this.state.months,
+          },
+        ];
+        this.activeBookId = MAIN_BOOK_ID;
+      }
     } catch (e) {
       console.warn("IndexedDB load failed, starting fresh:", e);
     }
+    this._ensureValidActiveMonth();
+    return this.state;
+  }
+
+  _ensureValidActiveMonth() {
     const keys = Object.keys(this.state.months).sort();
     if (keys.length && !this.state.months[this.activeMonth]) {
       this.activeMonth = keys[keys.length - 1];
     }
-    return this.state;
+  }
+
+  getActiveBook() {
+    let b = this.books.find((x) => x.id === this.activeBookId);
+    if (!b) {
+      this.activeBookId = MAIN_BOOK_ID;
+      b = this.books[0];
+    }
+    return b;
+  }
+
+  getBook(id) {
+    this._syncActiveBookRef();
+    return this.books.find((x) => x.id === id) || null;
+  }
+
+  getMainBook() {
+    this._syncActiveBookRef();
+    return this.books.find((x) => x.id === MAIN_BOOK_ID) || this.books[0];
+  }
+
+  isMainActive() {
+    return this.activeBookId === MAIN_BOOK_ID;
+  }
+
+  _syncActiveBookRef() {
+    const b = this.getActiveBook();
+    if (b) {
+      b.products = this.state.products;
+      b.months = this.state.months;
+    }
+  }
+
+  /** 다른 전산재고 장부로 전환 */
+  switchBook(bookId) {
+    const target = this.books.find((b) => b.id === bookId);
+    if (!target) return false;
+    if (bookId === this.activeBookId) return true;
+    this._syncActiveBookRef();
+    this.activeBookId = bookId;
+    this.state.products = target.products || [];
+    this.state.months = target.months || {};
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this._ensureValidActiveMonth();
+    this.saveNow();
+    this.emit("bookSwitch", { bookId });
+    return true;
+  }
+
+  /** 새 서브 전산재고 생성 (빈 장부 / 복제 / 외부 파싱 데이터) */
+  createSubBook(name, { products = [], months = {}, switchTo = true } = {}) {
+    this._syncActiveBookRef();
+    const clean = String(name || "").trim() || `서브 전산재고 ${this.books.length}`;
+    const id = "sub_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 5);
+    const book = {
+      id,
+      name: clean,
+      isMain: false,
+      createdAt: nowStamp(),
+      updatedAt: nowStamp(),
+      products: structuredClone(products),
+      months: structuredClone(months),
+    };
+    this.books.push(book);
+    this.addLog("book", `서브 전산재고 생성: ${clean}`);
+    if (switchTo) {
+      this.activeBookId = id;
+      this.state.products = book.products;
+      this.state.months = book.months;
+      this.undoStack.length = 0;
+      this.redoStack.length = 0;
+      this._ensureValidActiveMonth();
+    }
+    this.saveNow();
+    this.emit("bookChange", { action: "create", bookId: id });
+    return book;
+  }
+
+  renameBook(bookId, newName) {
+    const b = this.books.find((x) => x.id === bookId);
+    const clean = String(newName || "").trim();
+    if (!b || !clean) return false;
+    const old = b.name;
+    b.name = clean;
+    b.updatedAt = nowStamp();
+    this.addLog("book", `장부 이름 변경: ${old} → ${clean}`);
+    this.saveNow();
+    this.emit("bookChange", { action: "rename", bookId });
+    return true;
+  }
+
+  deleteSubBook(bookId) {
+    if (bookId === MAIN_BOOK_ID) return false;
+    const idx = this.books.findIndex((x) => x.id === bookId);
+    if (idx < 0) return false;
+    const [removed] = this.books.splice(idx, 1);
+    if (this.activeBookId === bookId) {
+      this.activeBookId = MAIN_BOOK_ID;
+      const main = this.getMainBook();
+      this.state.products = main.products || [];
+      this.state.months = main.months || {};
+      this.undoStack.length = 0;
+      this.redoStack.length = 0;
+      this._ensureValidActiveMonth();
+    }
+    this.addLog("book", `서브 전산재고 삭제: ${removed.name}`);
+    this.saveNow();
+    this.emit("bookChange", { action: "delete", bookId });
+    return true;
+  }
+
+  /** 특정 장부(메인 또는 서브)의 독립적인 state 객체 스냅샷 반환 (엑셀/JSON 내보내기, 대조용) */
+  getBookStateSnapshot(bookId) {
+    const b = this.getBook(bookId);
+    if (!b) return null;
+    return {
+      schemaVersion: 2,
+      bookId: b.id,
+      bookName: b.name,
+      isMain: !!b.isMain,
+      exportedAt: new Date().toISOString(),
+      settings: {
+        ...this.state.settings,
+        gasUrl: "",
+        gasSecret: "",
+      },
+      products: structuredClone(b.products || []),
+      months: structuredClone(b.months || {}),
+      weather: structuredClone(this.state.weather || {}),
+    };
+  }
+
+  /** 특정 장부에 직접 변이 적용 (대조 모달에서 A→B 또는 B→A 반영 시 사용) */
+  mutateBook(bookId, mutator, { dirtyMonths = [], dirtyMeta = false, log = null } = {}) {
+    this._syncActiveBookRef();
+    const b = this.books.find((x) => x.id === bookId);
+    if (!b) return;
+    if (bookId === this.activeBookId) {
+      this.mutate(mutator, {
+        undoable: true,
+        reason: "replaceAll",
+        dirtyMonths: bookId === MAIN_BOOK_ID ? dirtyMonths : [],
+        dirtyMeta: bookId === MAIN_BOOK_ID ? dirtyMeta : false,
+        log,
+      });
+      b.updatedAt = nowStamp();
+      return;
+    }
+    mutator(b);
+    b.updatedAt = nowStamp();
+    if (bookId === MAIN_BOOK_ID) {
+      for (const mk of dirtyMonths) this.markMonthDirty(mk);
+      if (dirtyMeta) this.markMetaDirty();
+    }
+    if (log) this.addLog(log.source || "compare", log.summary);
+    this.saveNow();
+    this.emit("bookChange", { action: "mutate", bookId });
   }
 
   getReferenceDate() {
@@ -158,19 +374,32 @@ class Store {
       clearTimeout(this._saveTimer);
       this._saveTimer = null;
     }
+    this._syncActiveBookRef();
     try {
-      await idbSet(STATE_KEY, this.state);
+      const main = this.getMainBook();
+      // Keep v1 STATE_KEY updated with main book for backward compatibility
+      await idbSet(STATE_KEY, {
+        ...this.state,
+        products: main.products || [],
+        months: main.months || {},
+      });
+      await idbSet(BOOKS_KEY, {
+        activeBookId: this.activeBookId,
+        books: this.books,
+      });
     } catch (e) {
       console.error("IndexedDB save error:", e);
     }
   }
 
   markMonthDirty(mk) {
+    if (!this.isMainActive()) return;
     const arr = this.state.syncMeta.dirtyMonths;
     if (!arr.includes(mk)) arr.push(mk);
   }
 
   markMetaDirty() {
+    if (!this.isMainActive()) return;
     this.state.syncMeta.dirtyMeta = true;
   }
 
@@ -182,7 +411,7 @@ class Store {
   addLog(source, summary) {
     if (!summary) return;
     this.state.auditLog.unshift({
-      ts: new Date().toISOString().replace("T", " ").slice(0, 19),
+      ts: nowStamp(),
       client: getClientId(),
       source,
       summary,
@@ -204,8 +433,16 @@ class Store {
       this.redoStack.length = 0;
     }
     mutator(this.state);
-    for (const mk of dirtyMonths) this.markMonthDirty(mk);
-    if (dirtyMeta) this.markMetaDirty();
+    const active = this.getActiveBook();
+    if (active) {
+      active.products = this.state.products;
+      active.months = this.state.months;
+      active.updatedAt = nowStamp();
+    }
+    if (this.isMainActive()) {
+      for (const mk of dirtyMonths) this.markMonthDirty(mk);
+      if (dirtyMeta) this.markMetaDirty();
+    }
     if (log) this.addLog(log.source || "manual", log.summary);
     this.scheduleSave();
     this.emit(reason, detail);
@@ -218,9 +455,11 @@ class Store {
     this.redoStack.push(cur);
     this.state.products = prev.products;
     this.state.months = prev.months;
-    // Mark all months dirty to keep cloud sync consistent after undo
-    Object.keys(this.state.months).forEach((mk) => this.markMonthDirty(mk));
-    this.markMetaDirty();
+    this._syncActiveBookRef();
+    if (this.isMainActive()) {
+      Object.keys(this.state.months).forEach((mk) => this.markMonthDirty(mk));
+      this.markMetaDirty();
+    }
     this.scheduleSave();
     this.emit("undo");
     return true;
@@ -233,19 +472,21 @@ class Store {
     this.undoStack.push(cur);
     this.state.products = next.products;
     this.state.months = next.months;
-    Object.keys(this.state.months).forEach((mk) => this.markMonthDirty(mk));
-    this.markMetaDirty();
+    this._syncActiveBookRef();
+    if (this.isMainActive()) {
+      Object.keys(this.state.months).forEach((mk) => this.markMonthDirty(mk));
+      this.markMetaDirty();
+    }
     this.scheduleSave();
     this.emit("redo");
     return true;
   }
 
   setCell(monthKey, rowType, pid, field, value, { source = "manual", recordUndo = true } = {}) {
-    // rowType: "DD" (01..31), "prev", "settle"
-    // field: "in" | "out" | "add" | "stk"
     const m = ensureMonth(this.state, monthKey);
     const prod = this.state.products.find((p) => p.id === pid);
     const pname = prod ? prod.name : pid;
+    const bookTag = this.isMainActive() ? "" : `[${this.getActiveBook().name}] `;
 
     let changed = false;
     this.mutate(
@@ -280,7 +521,6 @@ class Store {
           }
           changed = true;
         }
-        // Ensure product is listed in month's productIds if active edit occurs
         if (changed && m.productIds && !m.productIds.includes(pid)) {
           m.productIds.push(pid);
         }
@@ -293,7 +533,7 @@ class Store {
         log: changed
           ? {
               source,
-              summary: `${monthKey}${rowType === "prev" ? " 전월" : rowType === "settle" ? " 정산" : "." + rowType} ${pname} ${fieldLabel(field)} → ${value === null ? "빈칸" : value}`,
+              summary: `${bookTag}${monthKey}${rowType === "prev" ? " 전월" : rowType === "settle" ? " 정산" : "." + rowType} ${pname} ${fieldLabel(field)} → ${value === null ? "빈칸" : value}`,
             }
           : null,
       }
@@ -330,22 +570,33 @@ class Store {
       const remoteKeys = Object.keys(patch).filter(
         (k) => k !== "gasUrl" && k !== "gasSecret" && k !== "bridgeUrl"
       );
-      if (remoteKeys.length) this.markMetaDirty();
+      if (remoteKeys.length) this.state.syncMeta.dirtyMeta = true;
     }
     this.scheduleSave();
     this.emit("settings", patch);
   }
 
-  replaceAllData(payload, { markAllDirty = true, logSummary = "전체 데이터 교체" } = {}) {
+  /** 클라우드 pull / 메인 시드 복원 시 항상 메인 전산재고(또는 targetBookId)에 반영 */
+  replaceAllData(payload, { markAllDirty = true, logSummary = "전체 데이터 교체", targetBookId = null } = {}) {
     const keepGasUrl = this.state.settings.gasUrl;
     const keepGasSecret = this.state.settings.gasSecret;
     const keepBridge = this.state.settings.bridgeUrl;
     const keepWeather = { ...this.state.weather };
-    this.undoStack.length = 0;
-    this.redoStack.length = 0;
+    const destId = targetBookId || this.activeBookId || MAIN_BOOK_ID;
 
-    this.state.products = structuredClone(payload.products || []);
-    this.state.months = structuredClone(payload.months || {});
+    this._syncActiveBookRef();
+    const dest = this.books.find((b) => b.id === destId) || this.getMainBook();
+    dest.products = structuredClone(payload.products || []);
+    dest.months = structuredClone(payload.months || {});
+    dest.updatedAt = nowStamp();
+
+    if (dest.id === this.activeBookId) {
+      this.undoStack.length = 0;
+      this.redoStack.length = 0;
+      this.state.products = dest.products;
+      this.state.months = dest.months;
+    }
+
     this.state.settings = {
       ...DEFAULT_SETTINGS,
       ...(payload.settings || {}),
@@ -359,21 +610,20 @@ class Store {
     if (Array.isArray(payload.auditLog) && payload.auditLog.length) {
       this.state.auditLog = payload.auditLog.slice(0, 300);
     }
-    if (markAllDirty) {
-      this.state.syncMeta.dirtyMeta = true;
-      this.state.syncMeta.dirtyMonths = Object.keys(this.state.months).sort();
-      const yrs = new Set(Object.keys(this.state.weather).map((d) => d.slice(0, 4)));
-      this.state.syncMeta.dirtyWeatherYears = [...yrs];
-    } else {
-      this.state.syncMeta.dirtyMeta = false;
-      this.state.syncMeta.dirtyMonths = [];
-      this.state.syncMeta.dirtyWeatherYears = [];
+    if (dest.id === MAIN_BOOK_ID) {
+      if (markAllDirty) {
+        this.state.syncMeta.dirtyMeta = true;
+        this.state.syncMeta.dirtyMonths = Object.keys(dest.months).sort();
+        const yrs = new Set(Object.keys(this.state.weather).map((d) => d.slice(0, 4)));
+        this.state.syncMeta.dirtyWeatherYears = [...yrs];
+      } else {
+        this.state.syncMeta.dirtyMeta = false;
+        this.state.syncMeta.dirtyMonths = [];
+        this.state.syncMeta.dirtyWeatherYears = [];
+      }
     }
     if (logSummary) this.addLog("import", logSummary);
-    const keys = Object.keys(this.state.months).sort();
-    if (keys.length && !this.state.months[this.activeMonth]) {
-      this.activeMonth = keys[keys.length - 1];
-    }
+    this._ensureValidActiveMonth();
     this.saveNow();
     this.emit("replaceAll");
   }

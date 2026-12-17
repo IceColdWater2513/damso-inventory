@@ -34,6 +34,13 @@
       </div>
 
       <div class="topbar-right">
+        <div class="book-switcher" title="전산재고 장부 전환 (메인 / 서브)">
+          <select id="bookSelect" class="book-select" aria-label="전산재고 장부 선택"></select>
+          <button id="btnBooks" class="btn btn-ghost-light" title="서브 전산재고 생성·이름변경·파일저장">장부</button>
+        </div>
+        <button id="btnCompare" class="btn btn-ghost-light hide-sm" title="원하는 전산재고끼리 기간 설정 대조">
+          <span>대조</span>
+        </button>
         <button id="btnEpos" class="btn btn-epos hide-mobile" title="PC 전용: 익스트림포스 D+1 → D+0 출고 가져오기">
           <span class="dot dot-off" id="bridgeDot"></span>
           <span>익스트림포스</span>
@@ -70,8 +77,8 @@
       <button class="bnav-btn" data-view="analytics">
         <span class="bnav-ico">🌤️</span><span>기온·예측</span>
       </button>
-      <button class="bnav-btn" data-action="products">
-        <span class="bnav-ico">📦</span><span>품목</span>
+      <button class="bnav-btn" data-action="compare">
+        <span class="bnav-ico">⚖️</span><span>대조</span>
       </button>
       <button class="bnav-btn" data-action="settings">
         <span class="bnav-ico">⚙</span><span>설정</span>

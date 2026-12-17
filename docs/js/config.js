@@ -47,10 +47,31 @@ export const COLOR_PRESETS = [
 ];
 
 /**
- * 대한민국 공휴일 및 명절 (2025~2028)
+ * 대한민국 공휴일 및 명절 (2024~2028)
  * type: 'seollal' | 'chuseok' | 'public' | 'election'
  */
 export const KR_HOLIDAYS = {
+  // 2024
+  "2024-01-01": { name: "신정", type: "public" },
+  "2024-02-09": { name: "설날 연휴", type: "seollal" },
+  "2024-02-10": { name: "설날", type: "seollal", main: true },
+  "2024-02-11": { name: "설날 연휴", type: "seollal" },
+  "2024-02-12": { name: "대체공휴일(설날)", type: "seollal" },
+  "2024-03-01": { name: "삼일절", type: "public" },
+  "2024-04-10": { name: "국회의원선거일", type: "election" },
+  "2024-05-05": { name: "어린이날", type: "public" },
+  "2024-05-06": { name: "대체공휴일(어린이날)", type: "public" },
+  "2024-05-15": { name: "부처님오신날", type: "public" },
+  "2024-06-06": { name: "현충일", type: "public" },
+  "2024-08-15": { name: "광복절", type: "public" },
+  "2024-09-16": { name: "추석 연휴", type: "chuseok" },
+  "2024-09-17": { name: "추석", type: "chuseok", main: true },
+  "2024-09-18": { name: "추석 연휴", type: "chuseok" },
+  "2024-10-01": { name: "국군의날(임시공휴일)", type: "public" },
+  "2024-10-03": { name: "개천절", type: "public" },
+  "2024-10-09": { name: "한글날", type: "public" },
+  "2024-12-25": { name: "성탄절", type: "public" },
+
   // 2025
   "2025-01-01": { name: "신정", type: "public" },
   "2025-01-27": { name: "임시공휴일", type: "seollal" },
