@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#162B4D" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="전산재고" />
+    <title>담소 전산재고 관리</title>
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+    <link rel="stylesheet" href="./css/styles.css" />
+    <script defer src="./vendor/exceljs.min.js"></script>
+    <script defer src="./vendor/chart.umd.min.js"></script>
+    <script type="module" src="./js/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <img src="./icons/icon-192.png" alt="" class="brand-icon" />
+          <div class="brand-text">
+            <strong>담소 전산재고</strong>
+            <span id="brandSub" class="brand-sub">기준일 -</span>
+          </div>
+        </div>
+        <nav class="nav-tabs" id="desktopNav" aria-label="주요 메뉴">
+          <button class="nav-tab active" data-view="dashboard">대시보드</button>
+          <button class="nav-tab" data-view="ledger">전산재고 표</button>
+          <button class="nav-tab" data-view="analytics">기온·예측</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btnEpos" class="btn btn-epos hide-mobile" title="PC 전용: 익스트림포스 D+1 → D+0 출고 가져오기">
+          <span class="dot dot-off" id="bridgeDot"></span>
+          <span>익스트림포스</span>
+        </button>
+        <button id="btnExcel" class="btn btn-ghost-light" title="엑셀 내보내기 / 가져오기 / 차이 비교">
+          <span>엑셀·비교</span>
+        </button>
+        <button id="btnProducts" class="btn btn-ghost-light hide-sm" title="품목 및 안전재고 관리">
+          <span>품목</span>
+        </button>
+        <button id="btnSync" class="btn btn-sync" title="구글 시트 동기화">
+          <span class="dot dot-off" id="syncDot"></span>
+          <span id="syncLabel" class="hide-sm">미연동</span>
+        </button>
+        <button id="btnSettings" class="btn btn-ghost-light" title="설정 · 이력 · 연동">⚙</button>
+        <button id="btnInstall" class="btn btn-amber hidden">앱 설치</button>
+      </div>
+    </header>
+
+    <main id="appMain" class="app-main">
+      <section id="view-dashboard" class="view active"></section>
+      <section id="view-ledger" class="view"></section>
+      <section id="view-analytics" class="view"></section>
+    </main>
+
+    <!-- 모바일 하단 탭바 -->
+    <nav class="bottom-nav" id="mobileNav" aria-label="모바일 메뉴">
+      <button class="bnav-btn active" data-view="dashboard">
+        <span class="bnav-ico">📊</span><span>대시보드</span>
+      </button>
+      <button class="bnav-btn" data-view="ledger">
+        <span class="bnav-ico">📋</span><span>재고표</span>
+      </button>
+      <button class="bnav-btn" data-view="analytics">
+        <span class="bnav-ico">🌤️</span><span>기온·예측</span>
+      </button>
+      <button class="bnav-btn" data-action="products">
+        <span class="bnav-ico">📦</span><span>품목</span>
+      </button>
+      <button class="bnav-btn" data-action="settings">
+        <span class="bnav-ico">⚙</span><span>설정</span>
+      </button>
+    </nav>
+
+    <!-- 공용 모달 -->
+    <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-box" id="modalBox">
+        <div class="modal-header">
+          <h3 id="modalTitle"></h3>
+          <button id="modalClose" class="icon-btn" aria-label="닫기">✕</button>
+        </div>
+        <div class="modal-body" id="modalBody"></div>
+        <div class="modal-footer hidden" id="modalFooter"></div>
+      </div>
+    </div>
+
+    <!-- 토스트 알림 -->
+    <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+  </body>
+</html>

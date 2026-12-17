@@ -1,0 +1,252 @@
+/** 담소 전산재고 PWA 메인 진입점 */
+
+import { weekdayKo } from "./config.js";
+import { store } from "./store.js";
+import { checkBridgeHealth, fetchLocalSeed } from "./epos.js";
+import { isSyncConfigured, pullAllFromCloud, scheduleAutoSync } from "./sync.js";
+import { renderDashboard } from "./ui_dashboard.js";
+import { renderLedger } from "./ui_ledger.js";
+import { renderAnalytics, setAnalyticsTarget } from "./ui_analytics.js";
+import {
+  closeModal,
+  handleQuickSyncClick,
+  openEposModal,
+  openExcelModal,
+  openProductsModal,
+  openSettingsModal,
+} from "./ui_modals.js";
+
+let currentView = "dashboard";
+let deferredInstallPrompt = null;
+
+function toast(msg, type = "info", ms = 3200) {
+  const stack = document.getElementById("toastStack");
+  if (!stack) return;
+  const el = document.createElement("div");
+  el.className = `toast ${type === "ok" ? "ok" : type === "warn" ? "warn" : type === "err" ? "err" : ""}`;
+  el.textContent = msg;
+  stack.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transition = "opacity 0.2s";
+    setTimeout(() => el.remove(), 220);
+  }, ms);
+}
+
+function updateBrandSub() {
+  const ref = store.getReferenceDate();
+  const isAuto = !store.state.settings.referenceDate || store.state.settings.referenceDate === "auto";
+  const el = document.getElementById("brandSub");
+  if (el) el.textContent = `기준일 ${ref} (${weekdayKo(ref)})${isAuto ? "" : " · 고정"}`;
+}
+
+function updateSyncIndicator(state, detail = "") {
+  const dot = document.getElementById("syncDot");
+  const lbl = document.getElementById("syncLabel");
+  if (!dot || !lbl) return;
+  if (!isSyncConfigured()) {
+    dot.className = "dot dot-off";
+    lbl.textContent = "미연동";
+    return;
+  }
+  if (state === "syncing") {
+    dot.className = "dot dot-warn";
+    lbl.textContent = "동기화중";
+  } else if (state === "pending") {
+    dot.className = "dot dot-warn";
+    lbl.textContent = "저장대기";
+  } else if (state === "conflict") {
+    dot.className = "dot dot-err";
+    lbl.textContent = "충돌";
+    toast(`동기화 충돌(${detail}): 상단 동기화 버튼을 눌러 해결하세요.`, "warn", 5000);
+  } else if (state === "error") {
+    dot.className = "dot dot-err";
+    lbl.textContent = "오류";
+  } else {
+    dot.className = "dot dot-ok";
+    lbl.textContent = "동기화됨";
+  }
+}
+
+function updateBridgeIndicator(health) {
+  const dot = document.getElementById("bridgeDot");
+  const btn = document.getElementById("btnEpos");
+  if (!dot) return;
+  if (health?.ok && health?.epos?.connected) {
+    dot.className = "dot dot-ok";
+    if (btn) btn.title = health.epos.message || "익스트림포스 연결됨";
+  } else if (health?.ok) {
+    dot.className = "dot dot-warn";
+    if (btn) btn.title = "브리지 실행 중 (Edge 익스트림포스 창 미감지)";
+  } else {
+    dot.className = "dot dot-off";
+    if (btn) btn.title = "PC 로컬 브리지 미실행 (bridge/브리지_실행.bat)";
+  }
+}
+
+const ctx = {
+  bridgeHealth: null,
+  toast,
+  updateSyncIndicator,
+  updateBridgeIndicator,
+  switchView(name) {
+    currentView = name;
+    document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+    document.getElementById(`view-${name}`)?.classList.add("active");
+    document.querySelectorAll("[data-view]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.view === name);
+    });
+    renderCurrentView();
+  },
+  focusProductInAnalytics(pid) {
+    setAnalyticsTarget(pid);
+    ctx.switchView("analytics");
+  },
+  openExcelModal(tab) {
+    openExcelModal(ctx, tab);
+  },
+  openEposModal(s, e) {
+    openEposModal(ctx, s, e);
+  },
+  openProductsModal() {
+    openProductsModal(ctx);
+  },
+  openSettingsModal(tab) {
+    openSettingsModal(ctx, tab);
+  },
+  async onLoadLocalSeed() {
+    try {
+      toast("로컬 2026 시드 불러오는 중...", "info");
+      const data = await fetchLocalSeed();
+      store.replaceAllData(data, {
+        markAllDirty: true,
+        logSummary: `2026 시드 불러오기 (${Object.keys(data.months || {}).length}개월, ${data.products?.length || 0}품목)`,
+      });
+      toast("2026년 1~12월 전산재고를 불러왔습니다!", "ok");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  },
+};
+
+function renderCurrentView() {
+  updateBrandSub();
+  if (currentView === "dashboard") {
+    renderDashboard(document.getElementById("view-dashboard"), ctx);
+  } else if (currentView === "ledger") {
+    // Preserve scroll position when editing a cell
+    const wrap = document.getElementById("ledgerGridWrap");
+    const st = wrap ? wrap.scrollTop : 0;
+    const sl = wrap ? wrap.scrollLeft : 0;
+    renderLedger(document.getElementById("view-ledger"), ctx);
+    const wrap2 = document.getElementById("ledgerGridWrap");
+    if (wrap2 && (st || sl)) {
+      wrap2.scrollTop = st;
+      wrap2.scrollLeft = sl;
+    }
+  } else if (currentView === "analytics") {
+    renderAnalytics(document.getElementById("view-analytics"), ctx);
+  }
+}
+
+async function bootstrap() {
+  // Register Service Worker for PWA install & offline
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch((e) => console.warn("SW register failed:", e));
+  }
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    document.getElementById("btnInstall")?.classList.remove("hidden");
+  });
+
+  document.getElementById("btnInstall")?.addEventListener("click", async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    const { outcome } = await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    document.getElementById("btnInstall")?.classList.add("hidden");
+    if (outcome === "accepted") toast("앱이 설치되었습니다!", "ok");
+  });
+
+  // Navigation & header actions
+  document.querySelectorAll("[data-view]").forEach((btn) => {
+    btn.addEventListener("click", () => ctx.switchView(btn.dataset.view));
+  });
+  document.querySelectorAll("[data-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.action === "products") openProductsModal(ctx);
+      if (btn.dataset.action === "settings") openSettingsModal(ctx, "cloud");
+    });
+  });
+
+  document.getElementById("btnEpos")?.addEventListener("click", () => openEposModal(ctx));
+  document.getElementById("btnExcel")?.addEventListener("click", () => openExcelModal(ctx, "export"));
+  document.getElementById("btnProducts")?.addEventListener("click", () => openProductsModal(ctx));
+  document.getElementById("btnSync")?.addEventListener("click", () => handleQuickSyncClick(ctx));
+  document.getElementById("btnSettings")?.addEventListener("click", () => openSettingsModal(ctx, "cloud"));
+
+  // Modal close handlers
+  document.getElementById("modalClose")?.addEventListener("click", closeModal);
+  document.getElementById("modalBackdrop")?.addEventListener("click", (e) => {
+    if (e.target.id === "modalBackdrop") closeModal();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !document.getElementById("modalBackdrop").classList.contains("hidden")) {
+      closeModal();
+    }
+  });
+
+  // Load state from IndexedDB
+  await store.init();
+
+  // Check local bridge (non-blocking; also enables 1-click seed button on localhost)
+  const health = await checkBridgeHealth(1500);
+  ctx.bridgeHealth = health;
+  updateBridgeIndicator(health);
+  updateSyncIndicator(isSyncConfigured() ? "synced" : "off");
+
+  // Subscribe to state changes
+  store.subscribe((_state, reason) => {
+    renderCurrentView();
+    if (["cell", "note", "data", "undo", "redo", "replaceAll", "weather", "settings"].includes(reason)) {
+      const sm = store.state.syncMeta;
+      if (sm.dirtyMeta || sm.dirtyMonths.length || sm.dirtyWeatherYears.length) {
+        scheduleAutoSync(updateSyncIndicator);
+      }
+    }
+  });
+
+  renderCurrentView();
+
+  // Background pull from cloud on startup if configured and no unsaved local edits
+  if (isSyncConfigured()) {
+    const sm = store.state.syncMeta;
+    const hasDirty = sm.dirtyMeta || sm.dirtyMonths.length || sm.dirtyWeatherYears.length;
+    if (!hasDirty) {
+      updateSyncIndicator("syncing");
+      pullAllFromCloud()
+        .then(() => updateSyncIndicator("synced"))
+        .catch(() => updateSyncIndicator("error"));
+    } else {
+      scheduleAutoSync(updateSyncIndicator);
+    }
+  }
+
+  // Re-render ledger when switching between mobile/desktop widths
+  let lastMobile = window.innerWidth <= 820;
+  window.addEventListener("resize", () => {
+    const m = window.innerWidth <= 820;
+    if (m !== lastMobile) {
+      lastMobile = m;
+      if (currentView === "ledger") renderCurrentView();
+    }
+  });
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", bootstrap);
+} else {
+  bootstrap();
+}
