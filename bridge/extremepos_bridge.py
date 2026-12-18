@@ -247,17 +247,28 @@ def activate_or_open_mdi_tab(
         except Exception:
             pass
 
-    deadline = time.monotonic() + max(1.0, wait_sec)
+    # 2) 대상 페이지 문서 + ActiveX(HBDataSet1) & OnSearch() 준비될 때까지 대기
+    deadline = time.monotonic() + max(2.0, wait_sec)
     while time.monotonic() < deadline:
         doc = find_ie_document(edge_hwnd, page_hint)
         if doc is not None:
             try:
                 ready = str(doc.readyState or "").lower()
-                if ready in ("complete", "interactive"):
-                    return doc, ""
+                if ready == "complete":
+                    ok = eval_js_json(
+                        doc,
+                        "return (typeof window.OnSearch === 'function') && !!document.getElementById('HBDataSet1');",
+                    )
+                    if ok:
+                        return doc, ""
             except Exception:
-                return doc, ""
-        time.sleep(0.15)
+                pass
+        time.sleep(0.2)
+
+    # 최종 폴백: 문서 자체는 열렸으면 반환
+    doc = find_ie_document(edge_hwnd, page_hint)
+    if doc is not None:
+        return doc, ""
 
     return None, (
         f"익스트림포스 안에서 [{menu_name}({page_hint})] 화면을 열거나 찾지 못했습니다. "

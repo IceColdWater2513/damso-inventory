@@ -26,6 +26,7 @@ class QueryDayReq(BaseModel):
     invDate: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
     offsetDays: int = Field(default=1, ge=-7, le=7)
     force: bool = False
+    includeOrderPrep: bool = True
 
 
 class QueryRangeReq(BaseModel):
@@ -34,6 +35,7 @@ class QueryRangeReq(BaseModel):
     offsetDays: int = Field(default=1, ge=-7, le=7)
     skipSaturdays: bool = False
     force: bool = False
+    includeOrderPrep: bool = True
 
 
 class CatalogReq(BaseModel):
@@ -89,7 +91,7 @@ def create_app(service: SndGoodsService | None = None) -> FastAPI:
     @app.post("/api/epos/query-day")
     def query_day(req: QueryDayReq) -> dict[str, Any]:
         try:
-            return {"ok": True, **svc.query_day(req.invDate, req.offsetDays, req.force)}
+            return {"ok": True, **svc.query_day(req.invDate, req.offsetDays, req.force, req.includeOrderPrep)}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -102,6 +104,7 @@ def create_app(service: SndGoodsService | None = None) -> FastAPI:
                 req.offsetDays,
                 req.skipSaturdays,
                 req.force,
+                req.includeOrderPrep,
             )
             return {"ok": True, "jobId": job.job_id, "total": job.total}
         except Exception as exc:

@@ -2,14 +2,17 @@
 
 import {
   COLOR_PRESETS,
+  WEEKDAYS_KO,
   addDays,
   escapeHtml,
   fmtNum,
   monthKeyFromIso,
   pad2,
+  parseNumericInput,
   weekdayKo,
   weekdayOf,
 } from "./config.js";
+import { computeAllLedgers, getStockSnapshot } from "./calc.js";
 import { MAIN_BOOK_ID, ensureMonth, store } from "./store.js";
 import {
   compareBooksInRange,
@@ -499,6 +502,8 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
     const isOk = health?.ok && health?.epos?.connected;
     const mappedCnt = store.state.products.filter((p) => p.eposCode).length;
     const unmappedActive = store.state.products.filter((p) => p.active && !p.eposCode);
+    const hasOrdPrep = store.state.products.some((p) => p.active && p.eposSource === "ord_prep");
+    const ordTrackNames = store.state.products.filter((p) => p.active && p.eposSource === "ord_prep").map((p) => p.name);
 
     let body = "";
     if (tab === "sync") {
@@ -507,6 +512,13 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
           <div>
             <strong>PC 로컬 브리지:</strong> ${health?.ok ? "실행 중" : launching ? "실행 대기 중..." : "미연결"} ·
             <strong>익스트림포스:</strong> ${escapeHtml(health?.epos?.message || "오른쪽 [PC 브리지 켜기] 버튼을 눌러주세요.")}
+            ${
+              isOk
+                ? `<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">탭 상태: 출고반품현황(${health.epos.tabOpen ? "열림" : "자동오픈 대기"}) · 출고준비-총상품(${health.epos.ordTabOpen ? "열림" : "자동오픈 대기"})${
+                    hasOrdPrep ? ` · 투트랙 발주량 대상: <b>${escapeHtml(ordTrackNames.join(", "))}</b>` : ""
+                  }</div>`
+                : ""
+            }
           </div>
           <div class="toolbar" style="gap:6px;">
             ${
@@ -599,9 +611,10 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
               <tr>
                 <th>전산재고 품목</th>
                 <th class="center">추적</th>
+                <th>조회 출처</th>
                 <th>익스트림포스 코드</th>
                 <th>참고 상품명</th>
-                <th class="num" style="width:68px;">배수</th>
+                <th class="num" style="width:64px;">배수</th>
                 <th>추천 / 선택</th>
               </tr>
             </thead>
@@ -609,16 +622,23 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
               ${store.state.products
                 .map((p) => {
                   const sug = suggestions[p.id];
+                  const src = p.eposSource === "ord_prep" ? "ord_prep" : "snd_goods";
                   return `<tr>
                     <td><span class="swatch" style="background:${p.color};"></span> <strong>${escapeHtml(p.name)}</strong></td>
                     <td class="center"><input type="checkbox" class="map-act" data-pid="${p.id}" ${p.active ? "checked" : ""} /></td>
-                    <td><input type="text" class="map-code input-sm" data-pid="${p.id}" value="${escapeHtml(p.eposCode || "")}" style="width:76px;" placeholder="코드" /></td>
-                    <td style="font-size:11.5px;color:var(--muted);">${escapeHtml(p.eposName || "")}</td>
-                    <td><input type="number" class="map-mult input-sm" data-pid="${p.id}" value="${p.eposMultiplier ?? 1}" step="0.5" style="width:62px;" /></td>
+                    <td>
+                      <select class="map-src input-sm" data-pid="${p.id}" style="width:142px;">
+                        <option value="snd_goods" ${src === "snd_goods" ? "selected" : ""}>출고반품현황(D+1)</option>
+                        <option value="ord_prep" ${src === "ord_prep" ? "selected" : ""}>출고준비-총상품(D+0)</option>
+                      </select>
+                    </td>
+                    <td><input type="text" class="map-code input-sm" data-pid="${p.id}" value="${escapeHtml(p.eposCode || "")}" style="width:74px;" placeholder="코드" /></td>
+                    <td class="map-epos-name" data-pid="${p.id}" style="font-size:11.5px;color:var(--muted);">${escapeHtml(p.eposName || "")}</td>
+                    <td><input type="number" class="map-mult input-sm" data-pid="${p.id}" value="${p.eposMultiplier ?? 1}" step="0.5" style="width:58px;" /></td>
                     <td>
                       ${
                         catalog
-                          ? `<select class="map-pick input-sm" data-pid="${p.id}" style="max-width:210px;">
+                          ? `<select class="map-pick input-sm" data-pid="${p.id}" style="max-width:190px;">
                               <option value="">-- 직접 선택 --</option>
                               ${catalog
                                 .map(
@@ -755,17 +775,34 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
         busy = true;
         results = null;
         activeJob = null;
-        statusMsg = "익스트림포스 [상품별 출고반품 현황] 조회 중...";
+        statusMsg = hasOrdPrep
+          ? "익스트림포스 [상품별 출고반품 현황] + [출고준비-총상품] 투트랙 조회 중..."
+          : "익스트림포스 [상품별 출고반품 현황] 조회 중...";
         render();
         try {
           if (startDate === endDate) {
-            const res = await queryEposDay(startDate, offsetDays, false);
-            results = [{ invDate: res.invDate, sendDate: res.sendDate, rows: res.rows, rowCount: res.rows.length }];
-            statusMsg = res.cached ? "이미 화면에 열려 있는 데이터를 즉시 읽었습니다." : "조회 완료!";
+            const res = await queryEposDay(startDate, offsetDays, false, hasOrdPrep);
+            results = [
+              {
+                invDate: res.invDate,
+                sendDate: res.sendDate,
+                rows: res.rows || [],
+                orderRows: res.orderRows || [],
+                rowCount: (res.rows || []).length,
+                orderRowCount: (res.orderRows || []).length,
+              },
+            ];
+            statusMsg = res.cached
+              ? `이미 화면에 열려 있는 데이터를 즉시 읽었습니다.${hasOrdPrep ? ` (발주량 ${results[0].orderRowCount}건 포함)` : ""}`
+              : `조회 완료! (출고 ${results[0].rowCount}건${hasOrdPrep ? ` · 발주량 ${results[0].orderRowCount}건` : ""})`;
             busy = false;
             render();
           } else {
-            const started = await startEposRangeJob(startDate, endDate, { offsetDays, skipSaturdays: skipSat });
+            const started = await startEposRangeJob(startDate, endDate, {
+              offsetDays,
+              skipSaturdays: skipSat,
+              includeOrderPrep: hasOrdPrep,
+            });
             activeJob = { jobId: started.jobId, total: started.total, completed: 0, status: "running", currentLabel: "시작 중..." };
             render();
             stopPoll();
@@ -841,7 +878,8 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
           const [code, name] = sel.value.split("|");
           const codeInp = b.querySelector(`.map-code[data-pid="${sel.dataset.pid}"]`);
           if (codeInp) codeInp.value = code;
-          sel.closest("tr").children[3].textContent = name;
+          const nameCell = b.querySelector(`.map-epos-name[data-pid="${sel.dataset.pid}"]`);
+          if (nameCell) nameCell.textContent = name;
         });
       });
       b.querySelector("#epSaveMap")?.addEventListener("click", () => {
@@ -850,13 +888,16 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
             for (const p of s.products) {
               const cInp = b.querySelector(`.map-code[data-pid="${p.id}"]`);
               const aInp = b.querySelector(`.map-act[data-pid="${p.id}"]`);
+              const sInp = b.querySelector(`.map-src[data-pid="${p.id}"]`);
               const mInp = b.querySelector(`.map-mult[data-pid="${p.id}"]`);
+              const nameCell = b.querySelector(`.map-epos-name[data-pid="${p.id}"]`);
               if (cInp) {
                 p.eposCode = cInp.value.trim();
-                const nameCell = cInp.closest("tr")?.children[3]?.textContent?.trim();
-                if (nameCell) p.eposName = nameCell;
+                const nm = nameCell?.textContent?.trim();
+                if (nm) p.eposName = nm;
               }
               if (aInp) p.active = aInp.checked;
+              if (sInp) p.eposSource = sInp.value === "ord_prep" ? "ord_prep" : "snd_goods";
               if (mInp) p.eposMultiplier = Number(mInp.value) || 1;
             }
           },
@@ -873,7 +914,10 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
       const mk = monthKeyFromIso(d.invDate);
       const dk = d.invDate.slice(8, 10);
       const existing = store.state.months[mk]?.days?.[dk] || {};
-      return { ...d, mapped: mapEposDayRows(d.rows, store.state.products, existing, qtyField) };
+      return {
+        ...d,
+        mapped: mapEposDayRows(d.rows || [], store.state.products, existing, qtyField, d.orderRows || []),
+      };
     });
 
     const totalMatched = mappedDays.reduce((a, d) => a + d.mapped.matched.length, 0);
@@ -899,8 +943,8 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
                   <tr>
                     <th>재고일 (D+0)</th>
                     <th>출고일 (D+${offsetDays})</th>
-                    <th class="num">원본 행</th>
-                    <th class="num">매칭 출고</th>
+                    <th class="num">원본 행(출고/발주)</th>
+                    <th class="num">매칭 수량</th>
                     <th class="num">변경(차이)</th>
                     <th class="num">0 채움</th>
                     <th class="num">반품</th>
@@ -911,13 +955,18 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
                   ${mappedDays
                     .map((d) => {
                       const chg = d.mapped.matched.filter((x) => x.changed).length;
+                      const zeroCnt = fillZero
+                        ? d.mapped.zeroActive.filter((z) =>
+                            z.product.eposSource === "ord_prep" ? (d.orderRows?.length || 0) > 0 : (d.rows?.length || 0) > 0
+                          ).length
+                        : 0;
                       return `<tr>
                         <td><strong>${d.invDate}</strong> (${weekdayKo(d.invDate)})</td>
                         <td>${d.sendDate}</td>
-                        <td class="num">${d.rows.length}</td>
+                        <td class="num">${(d.rows || []).length}${d.orderRows?.length ? ` / ${d.orderRows.length}` : ""}</td>
                         <td class="num"><strong>${d.mapped.matched.length}</strong></td>
                         <td class="num" style="color:${chg ? "#b45309" : "var(--muted)"};font-weight:700;">${chg}</td>
-                        <td class="num">${fillZero && d.rows.length > 0 ? d.mapped.zeroActive.length : 0}</td>
+                        <td class="num">${zeroCnt}</td>
                         <td class="num">${d.mapped.returns.length ? `<span class="badge badge-danger">${d.mapped.returns.length}</span>` : "-"}</td>
                         <td class="num">${d.mapped.skippedInactive.length}</td>
                       </tr>`;
@@ -945,29 +994,38 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
         val: x.qty,
         ret: x.returnQty,
         changed: x.changed,
+        sourceTag: x.sourceTag || "출고량",
+        isOrd: x.product.eposSource === "ord_prep",
         tag: x.returnQty > 0 ? "반품주의" : x.changed ? (x.existing === null ? "신규" : "변경") : "동일",
       })),
-      ...(fillZero && d.rows.length > 0
-        ? m.zeroActive.map((z) => ({
-            p: z.product,
-            old: z.existing,
-            val: 0,
-            ret: 0,
-            changed: z.existing !== 0,
-            tag: "0 채움",
-          }))
+      ...(fillZero
+        ? m.zeroActive
+            .filter((z) =>
+              z.product.eposSource === "ord_prep" ? (d.orderRows?.length || 0) > 0 : (d.rows?.length || 0) > 0
+            )
+            .map((z) => ({
+              p: z.product,
+              old: z.existing,
+              val: 0,
+              ret: 0,
+              changed: z.existing !== 0,
+              sourceTag: z.sourceTag || "출고량",
+              isOrd: z.product.eposSource === "ord_prep",
+              tag: "0 채움",
+            }))
         : []),
     ];
     return `
       <table class="data-table">
         <thead>
-          <tr><th>품목명</th><th class="num">기존 출고</th><th class="num">반영 출고</th><th class="num">반품</th><th class="center">상태</th></tr>
+          <tr><th>품목명</th><th class="center">출처</th><th class="num">기존 출고</th><th class="num">반영 수량</th><th class="num">반품</th><th class="center">상태</th></tr>
         </thead>
         <tbody>
           ${rows
             .map(
               (r) => `<tr class="${r.ret > 0 ? "row-danger" : r.changed ? "row-warn" : ""}">
                 <td><span class="swatch" style="background:${r.p.color};"></span> <strong>${escapeHtml(r.p.name)}</strong></td>
+                <td class="center"><span class="badge ${r.isOrd ? "badge-blue" : "badge-idle"}">${escapeHtml(r.sourceTag)}</span></td>
                 <td class="num" style="color:var(--muted);">${r.old === null ? "(빈칸)" : fmtNum(r.old)}</td>
                 <td class="num" style="font-weight:800;">${fmtNum(r.val)}</td>
                 <td class="num">${r.ret > 0 ? `<span style="color:#dc2626;font-weight:700;">${r.ret}</span>` : "-"}</td>
@@ -993,7 +1051,7 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
           const dk = d.invDate.slice(8, 10);
           const m = ensureMonth(s, mk);
           const existing = m.days[dk] || {};
-          const mapped = mapEposDayRows(d.rows, s.products, existing, qtyField);
+          const mapped = mapEposDayRows(d.rows || [], s.products, existing, qtyField, d.orderRows || []);
           const isSat = weekdayOf(d.invDate) === 6;
 
           const writeOut = (pid, val) => {
@@ -1007,8 +1065,12 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
           };
 
           for (const x of mapped.matched) writeOut(x.product.id, x.qty);
-          if (fillZero && !isSat && d.rows.length > 0) {
-            for (const z of mapped.zeroActive) writeOut(z.product.id, 0);
+          if (fillZero && !isSat) {
+            for (const z of mapped.zeroActive) {
+              const okToZero =
+                z.product.eposSource === "ord_prep" ? (d.orderRows?.length || 0) > 0 : (d.rows?.length || 0) > 0;
+              if (okToZero) writeOut(z.product.id, 0);
+            }
           }
         }
       },
@@ -1030,58 +1092,233 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
 }
 
 /* ============================================================================
- * 3. 품목 및 안전재고 관리
+ * 3. 품목 · 납품업체 · 안전재고 · 품목별 추천발주 공식 관리
  * ============================================================================ */
-export function openProductsModal(ctx) {
+export function openProductsModal(ctx, initialSubTab = "basic") {
+  const draft = structuredClone(store.state.products);
+  const newlyAddedIds = new Set();
+  let subTab = initialSubTab; // "basic" | "reorder"
+  let search = "";
+  let filterCat = "all";
+  let filterSup = "all";
+  let showInactive = true;
+
+  const syncDomToDraft = () => {
+    const b = bodyEl();
+    if (!b) return;
+    b.querySelectorAll("tbody tr[data-pid]").forEach((tr) => {
+      const p = draft.find((x) => x.id === tr.dataset.pid);
+      if (!p) return;
+      if (subTab === "basic") {
+        const cEl = tr.querySelector(".pm-color");
+        const nEl = tr.querySelector(".pm-name");
+        const catEl = tr.querySelector(".pm-cat");
+        const supEl = tr.querySelector(".pm-sup");
+        const actEl = tr.querySelector(".pm-act");
+        const danEl = tr.querySelector(".pm-danger");
+        const wrnEl = tr.querySelector(".pm-warn");
+        if (cEl) p.color = cEl.value;
+        if (nEl) p.name = nEl.value.trim() || p.name;
+        if (catEl) p.category = catEl.value.trim() || "기타";
+        if (supEl) p.supplier = supEl.value.trim();
+        if (actEl) p.active = actEl.checked;
+        if (danEl) p.dangerDays = Math.max(0, Number(danEl.value) || 0);
+        if (wrnEl) p.warnDays = Math.max(0, Number(wrnEl.value) || 0);
+      } else {
+        const pkEl = tr.querySelector(".pm-pack");
+        const rmEl = tr.querySelector(".pm-round");
+        const adEl = tr.querySelector(".pm-avgdays");
+        const amEl = tr.querySelector(".pm-amode");
+        const ldEl = tr.querySelector(".pm-lead");
+        const dtEl = tr.querySelector(".pm-adate");
+        const tgEl = tr.querySelector(".pm-target");
+        if (pkEl) p.packUnit = Math.max(1, Number(pkEl.value) || 1);
+        if (rmEl) p.orderRoundMode = rmEl.value === "ceil" ? "ceil" : "round";
+        if (adEl) p.orderAvgDays = Math.max(0, Number(adEl.value) || 0);
+        if (amEl) p.arrivalMode = amEl.value;
+        if (ldEl) p.leadDays = Math.max(0, Number(ldEl.value) || 0);
+        if (dtEl) p.arrivalDate = dtEl.value || "";
+        const wdCbs = tr.querySelectorAll(".pm-wd");
+        if (wdCbs.length) {
+          p.arrivalWeekdays = [...wdCbs].filter((cb) => cb.checked).map((cb) => Number(cb.value));
+        }
+        if (tgEl) p.targetDays = Math.max(1, Number(tgEl.value) || 14);
+      }
+    });
+  };
+
   const render = () => {
-    const prods = store.state.products;
-    openModal({
-      title: `품목 · 안전재고 · 발주단위 관리 (${prods.length}개)`,
-      size: "lg",
-      html: `
-        <div class="toolbar" style="margin-bottom:10px;">
-          <button class="btn btn-primary btn-sm" id="pmAdd">+ 새 품목 추가</button>
-          <span style="font-size:12px;color:var(--muted);">위험일 이하: 빨강 · 주의일 이하: 노랑 · 발주단위(*N): 추천 발주량 올림 배수</span>
-        </div>
-        <div class="table-wrap" style="max-height:520px;">
+    const activeCnt = draft.filter((p) => p.active).length;
+    const inactiveCnt = draft.length - activeCnt;
+    const cats = [...new Set(draft.map((p) => p.category || "기타"))];
+    const sups = [...new Set(draft.map((p) => (p.supplier || "").trim()).filter(Boolean))].sort();
+    const q = search.trim().toLowerCase();
+
+    const visible = draft.filter((p) => {
+      if (!showInactive && !p.active) return false;
+      if (filterCat !== "all" && (p.category || "기타") !== filterCat) return false;
+      if (filterSup !== "all") {
+        const s = (p.supplier || "").trim();
+        if (filterSup === "__none__" ? s !== "" : s !== filterSup) return false;
+      }
+      if (q) {
+        const hay = `${p.name} ${p.category || ""} ${p.supplier || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const wdOrder = [1, 2, 3, 4, 5, 6, 0]; // 월~일
+    const tableHtml =
+      subTab === "basic"
+        ? `
+          <datalist id="pmSupplierList">
+            ${sups.map((s) => `<option value="${escapeHtml(s)}"></option>`).join("")}
+          </datalist>
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width:42px;">색</th>
+                <th style="width:40px;">색</th>
                 <th>품목명</th>
                 <th>분류</th>
-                <th class="center">추적</th>
-                <th class="num" style="width:62px;">위험일</th>
-                <th class="num" style="width:62px;">주의일</th>
-                <th class="num" style="width:62px;">목표일</th>
-                <th class="num" style="width:66px;">단위*N</th>
-                <th style="width:70px;">순서</th>
+                <th>납품업체</th>
+                <th class="center" style="width:52px;">추적</th>
+                <th class="num" style="width:58px;">위험일</th>
+                <th class="num" style="width:58px;">주의일</th>
+                <th style="width:68px;">순서</th>
               </tr>
             </thead>
             <tbody>
-              ${prods
-                .map(
-                  (p, i) => `<tr data-pid="${p.id}">
-                    <td><input type="color" class="pm-color" value="${p.color || "#e2e8f0"}" style="width:28px;height:24px;padding:0;border:none;" /></td>
-                    <td><input type="text" class="pm-name input-sm" value="${escapeHtml(p.name)}" style="min-width:150px;" /></td>
-                    <td><input type="text" class="pm-cat input-sm" value="${escapeHtml(p.category || "")}" style="width:92px;" /></td>
-                    <td class="center"><input type="checkbox" class="pm-act" ${p.active ? "checked" : ""} /></td>
-                    <td><input type="number" class="pm-danger input-sm" value="${p.dangerDays ?? 3}" min="0" max="60" style="width:54px;" /></td>
-                    <td><input type="number" class="pm-warn input-sm" value="${p.warnDays ?? 7}" min="0" max="90" style="width:54px;" /></td>
-                    <td><input type="number" class="pm-target input-sm" value="${p.targetDays ?? 14}" min="1" max="120" style="width:54px;" /></td>
-                    <td><input type="number" class="pm-pack input-sm" value="${p.packUnit ?? 1}" min="1" max="999" style="width:58px;" /></td>
+              ${visible
+                .map((p) => {
+                  const fullIdx = draft.indexOf(p);
+                  return `<tr data-pid="${p.id}" style="${p.active ? "" : "opacity:0.68;background:#f8fafc;"}">
+                    <td><input type="color" class="pm-color" value="${p.color || "#e2e8f0"}" style="width:26px;height:24px;padding:0;border:none;" /></td>
+                    <td><input type="text" class="pm-name input-sm" value="${escapeHtml(p.name)}" style="min-width:140px;" /></td>
+                    <td><input type="text" class="pm-cat input-sm" value="${escapeHtml(p.category || "")}" style="width:86px;" /></td>
+                    <td><input type="text" class="pm-sup input-sm" list="pmSupplierList" value="${escapeHtml(p.supplier || "")}" placeholder="납품업체" style="width:108px;" /></td>
+                    <td class="center"><input type="checkbox" class="pm-act" ${p.active ? "checked" : ""} title="체크 해제 시 추적 중단 품목으로 전환" /></td>
+                    <td><input type="number" class="pm-danger input-sm" value="${p.dangerDays ?? 3}" min="0" max="60" style="width:52px;" /></td>
+                    <td><input type="number" class="pm-warn input-sm" value="${p.warnDays ?? 7}" min="0" max="90" style="width:52px;" /></td>
                     <td>
-                      <button class="btn btn-xs pm-up" ${i === 0 ? "disabled" : ""}>▲</button>
-                      <button class="btn btn-xs pm-dn" ${i === prods.length - 1 ? "disabled" : ""}>▼</button>
+                      <button class="btn btn-xs pm-up" ${fullIdx === 0 ? "disabled" : ""}>▲</button>
+                      <button class="btn btn-xs pm-dn" ${fullIdx === draft.length - 1 ? "disabled" : ""}>▼</button>
                     </td>
-                  </tr>`
-                )
+                  </tr>`;
+                })
                 .join("")}
+              ${!visible.length ? `<tr><td colspan="8" class="center" style="padding:20px;color:var(--muted);">조건에 맞는 품목이 없습니다.</td></tr>` : ""}
             </tbody>
           </table>
+        `
+        : `
+          <div class="banner banner-info" style="font-size:12px;margin-bottom:10px;">
+            <div>
+              <strong>추천발주 공식:</strong> 기준일 재고 − 입고일까지 예상소진량 + 예정입고 = <b>입고일 예상재고</b> → 입고일에 <b>목표(일치)</b>가 되도록 필요수량 산출 → <b>발주단위(*N)</b>로 반올림(예: 30단위, 35 필요→30) 또는 올림 추천.<br/>
+              기준평균(일)을 <b>0</b>으로 두면 대시보드 상단의 공통 최근 기간을 따릅니다.
+            </div>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>품목명 / 납품업체</th>
+                <th class="num" style="width:66px;">발주단위</th>
+                <th style="width:108px;">단위방식</th>
+                <th class="num" style="width:74px;" title="0이면 대시보드 공통 기간 사용">기준평균(일)</th>
+                <th style="min-width:225px;">입고 일정 (주기/요일/지정일)</th>
+                <th class="num" style="width:76px;">입고일 목표(일)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${visible
+                .map((p) => {
+                  const amode = p.arrivalMode || "lead";
+                  const wset = new Set((p.arrivalWeekdays || [1, 4]).map(Number));
+                  const rmode = p.orderRoundMode || "round";
+                  return `<tr data-pid="${p.id}" style="${p.active ? "" : "opacity:0.68;background:#f8fafc;"}">
+                    <td>
+                      <span class="swatch" style="background:${p.color};"></span>
+                      <strong>${escapeHtml(p.name)}</strong>
+                      ${p.supplier ? `<div style="font-size:11px;color:var(--muted);padding-left:16px;">${escapeHtml(p.supplier)}</div>` : ""}
+                    </td>
+                    <td><input type="number" class="pm-pack input-sm" value="${p.packUnit ?? 1}" min="1" max="9999" style="width:60px;" /></td>
+                    <td>
+                      <select class="pm-round input-sm" style="width:102px;">
+                        <option value="round" ${rmode === "round" ? "selected" : ""}>반올림(35→30)</option>
+                        <option value="ceil" ${rmode === "ceil" ? "selected" : ""}>올림(35→60)</option>
+                      </select>
+                    </td>
+                    <td><input type="number" class="pm-avgdays input-sm" value="${p.orderAvgDays ?? 0}" min="0" max="365" style="width:62px;" title="0 = 대시보드 공통 기간" /></td>
+                    <td>
+                      <div style="display:flex;flex-direction:column;gap:4px;">
+                        <div style="display:flex;align-items:center;gap:4px;">
+                          <select class="pm-amode input-sm" style="width:108px;">
+                            <option value="lead" ${amode === "lead" ? "selected" : ""}>리드타임(+N일)</option>
+                            <option value="weekdays" ${amode === "weekdays" ? "selected" : ""}>입고 요일</option>
+                            <option value="date" ${amode === "date" ? "selected" : ""}>입고일 지정</option>
+                          </select>
+                          ${
+                            amode === "lead"
+                              ? `<span style="font-size:11.5px;">+<input type="number" class="pm-lead input-sm" value="${p.leadDays ?? 1}" min="0" max="60" style="width:48px;" />일</span>`
+                              : amode === "date"
+                                ? `<input type="date" class="pm-adate input-sm" value="${escapeHtml(p.arrivalDate || "")}" style="width:126px;" />`
+                                : `<span style="font-size:11px;color:var(--muted);">최소+<input type="number" class="pm-lead input-sm" value="${p.leadDays ?? 1}" min="1" max="14" style="width:42px;" />일</span>`
+                          }
+                        </div>
+                        ${
+                          amode === "weekdays"
+                            ? `<div style="display:flex;gap:4px;flex-wrap:wrap;font-size:11px;">
+                                ${wdOrder
+                                  .map(
+                                    (wd) =>
+                                      `<label style="cursor:pointer;display:inline-flex;align-items:center;gap:2px;"><input type="checkbox" class="pm-wd" value="${wd}" ${wset.has(wd) ? "checked" : ""} />${WEEKDAYS_KO[wd]}</label>`
+                                  )
+                                  .join("")}
+                              </div>`
+                            : ""
+                        }
+                      </div>
+                    </td>
+                    <td><input type="number" class="pm-target input-sm" value="${p.targetDays ?? 14}" min="1" max="180" style="width:60px;" /></td>
+                  </tr>`;
+                })
+                .join("")}
+              ${!visible.length ? `<tr><td colspan="6" class="center" style="padding:20px;color:var(--muted);">조건에 맞는 품목이 없습니다.</td></tr>` : ""}
+            </tbody>
+          </table>
+        `;
+
+    openModal({
+      title: `품목 · 납품업체 · 추천발주 관리 (추적 ${activeCnt} / 중단 ${inactiveCnt})`,
+      size: "lg",
+      html: `
+        <div class="tab-strip">
+          <button class="tab-pill ${subTab === "basic" ? "active" : ""}" data-pmtab="basic">기본 · 납품업체 · 안전재고</button>
+          <button class="tab-pill ${subTab === "reorder" ? "active" : ""}" data-pmtab="reorder">품목별 추천발주 공식</button>
+        </div>
+        <div class="toolbar" style="margin-bottom:10px;gap:6px;">
+          <button class="btn btn-primary btn-sm" id="pmAdd">+ 새 품목 추가</button>
+          <input type="text" id="pmSearch" class="input-sm" value="${escapeHtml(search)}" placeholder="품목/업체 검색..." style="width:130px;" />
+          <select id="pmCat" class="input-sm">
+            <option value="all">전체 분류</option>
+            ${cats.map((c) => `<option value="${escapeHtml(c)}" ${filterCat === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}
+          </select>
+          <select id="pmSup" class="input-sm">
+            <option value="all">전체 납품업체</option>
+            <option value="__none__" ${filterSup === "__none__" ? "selected" : ""}>(미지정)</option>
+            ${sups.map((s) => `<option value="${escapeHtml(s)}" ${filterSup === s ? "selected" : ""}>${escapeHtml(s)}</option>`).join("")}
+          </select>
+          <label class="field-inline" style="cursor:pointer;margin-left:auto;">
+            <input type="checkbox" id="pmShowInact" ${showInactive ? "checked" : ""} />
+            추적중단 품목 표시 (${inactiveCnt})
+          </label>
+        </div>
+        <div class="table-wrap" style="max-height:480px;">
+          ${tableHtml}
         </div>
       `,
       footerHtml: `
+        <span style="font-size:11.5px;color:var(--muted);margin-right:auto;">필터를 바꿔도 수정 중인 값은 유지됩니다. [변경사항 저장]을 눌러 반영하세요.</span>
         <button class="btn" id="pmCancel">취소</button>
         <button class="btn btn-primary" id="pmSave">변경사항 저장</button>
       `,
@@ -1089,72 +1326,477 @@ export function openProductsModal(ctx) {
 
     const b = bodyEl();
     const f = footerEl();
+
+    b.querySelectorAll("[data-pmtab]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        syncDomToDraft();
+        subTab = btn.dataset.pmtab;
+        render();
+      })
+    );
+
+    const sInp = b.querySelector("#pmSearch");
+    const applySearch = () => {
+      syncDomToDraft();
+      search = sInp.value;
+      const pos = sInp.selectionStart ?? search.length;
+      render();
+      const el = bodyEl().querySelector("#pmSearch");
+      if (el) {
+        el.focus();
+        el.setSelectionRange(pos, pos);
+      }
+    };
+    sInp.addEventListener("input", (e) => {
+      if (!e.isComposing) applySearch();
+    });
+    sInp.addEventListener("compositionend", applySearch);
+
+    b.querySelector("#pmCat").addEventListener("change", (e) => {
+      syncDomToDraft();
+      filterCat = e.target.value;
+      render();
+    });
+    b.querySelector("#pmSup").addEventListener("change", (e) => {
+      syncDomToDraft();
+      filterSup = e.target.value;
+      render();
+    });
+    b.querySelector("#pmShowInact").addEventListener("change", (e) => {
+      syncDomToDraft();
+      showInactive = e.target.checked;
+      render();
+    });
+
     b.querySelector("#pmAdd").addEventListener("click", () => {
-      const name = prompt("추가할 품목명을 입력하세요 (예: 신메뉴 소스)");
+      syncDomToDraft();
+      const name = prompt("추가할 품목명을 입력하세요 (예: 신메뉴 소스*20)");
       if (!name || !name.trim()) return;
       const clean = name.trim();
       const packM = clean.match(/\*(\d+)\s*$/);
       const id = `p${Date.now().toString(36).slice(-5)}`;
-      store.mutate(
-        (s) => {
-          s.products.push({
-            id,
-            name: clean,
-            color: "#FFC000",
-            category: "기타/신규",
-            active: true,
-            eposCode: "",
-            eposName: "",
-            eposMultiplier: 1,
-            packUnit: packM ? Number(packM[1]) : 1,
-            dangerDays: 3,
-            warnDays: 7,
-            targetDays: 14,
-            addedMonth: store.activeMonth,
-            note: "",
-          });
-          const cur = ensureMonth(s, store.activeMonth);
-          if (cur.productIds && !cur.productIds.includes(id)) cur.productIds.push(id);
-        },
-        { dirtyMeta: true, dirtyMonths: [store.activeMonth], log: { source: "manual", summary: `품목 추가: ${clean}` } }
-      );
+      draft.push({
+        id,
+        name: clean,
+        color: "#FFC000",
+        category: "기타/신규",
+        supplier: filterSup !== "all" && filterSup !== "__none__" ? filterSup : "",
+        active: true,
+        eposCode: "",
+        eposName: "",
+        eposSource: "snd_goods",
+        eposMultiplier: 1,
+        packUnit: packM ? Number(packM[1]) : 1,
+        orderRoundMode: "round",
+        orderAvgDays: 0,
+        arrivalMode: "lead",
+        leadDays: 1,
+        arrivalWeekdays: [1, 4],
+        arrivalDate: "",
+        dangerDays: 3,
+        warnDays: 7,
+        targetDays: 14,
+        addedMonth: store.activeMonth,
+        note: "",
+      });
+      newlyAddedIds.add(id);
       render();
     });
 
     b.querySelectorAll(".pm-up, .pm-dn").forEach((btn) => {
       btn.addEventListener("click", () => {
+        syncDomToDraft();
         const pid = btn.closest("tr").dataset.pid;
-        const idx = store.state.products.findIndex((p) => p.id === pid);
+        const idx = draft.findIndex((p) => p.id === pid);
         const dir = btn.classList.contains("pm-up") ? -1 : 1;
         const ni = idx + dir;
-        if (ni < 0 || ni >= store.state.products.length) return;
-        const [item] = store.state.products.splice(idx, 1);
-        store.state.products.splice(ni, 0, item);
-        store.markMetaDirty();
+        if (ni < 0 || ni >= draft.length) return;
+        const [item] = draft.splice(idx, 1);
+        draft.splice(ni, 0, item);
+        render();
+      });
+    });
+
+    b.querySelectorAll(".pm-amode").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        syncDomToDraft();
         render();
       });
     });
 
     f.querySelector("#pmCancel").addEventListener("click", closeModal);
     f.querySelector("#pmSave").addEventListener("click", () => {
+      syncDomToDraft();
+      const touchedMonths = newlyAddedIds.size ? [store.activeMonth] : [];
       store.mutate(
         (s) => {
-          b.querySelectorAll("tbody tr[data-pid]").forEach((tr) => {
-            const p = s.products.find((x) => x.id === tr.dataset.pid);
-            if (!p) return;
-            p.color = tr.querySelector(".pm-color").value;
-            p.name = tr.querySelector(".pm-name").value.trim() || p.name;
-            p.category = tr.querySelector(".pm-cat").value.trim() || "기타";
-            p.active = tr.querySelector(".pm-act").checked;
-            p.dangerDays = Number(tr.querySelector(".pm-danger").value) || 0;
-            p.warnDays = Number(tr.querySelector(".pm-warn").value) || 0;
-            p.targetDays = Math.max(1, Number(tr.querySelector(".pm-target").value) || 14);
-            p.packUnit = Math.max(1, Number(tr.querySelector(".pm-pack").value) || 1);
-          });
+          s.products = structuredClone(draft);
+          if (newlyAddedIds.size) {
+            const cur = ensureMonth(s, store.activeMonth);
+            for (const nid of newlyAddedIds) {
+              if (cur.productIds && !cur.productIds.includes(nid)) cur.productIds.push(nid);
+            }
+          }
         },
-        { dirtyMeta: true, reason: "replaceAll", log: { source: "manual", summary: "품목/안전재고 설정 저장" } }
+        {
+          dirtyMeta: true,
+          dirtyMonths: touchedMonths,
+          reason: "replaceAll",
+          log: { source: "manual", summary: "품목/납품업체/추천발주 설정 저장" },
+        }
       );
       ctx.toast("품목 설정을 저장했습니다.", "ok");
+      closeModal();
+    });
+  };
+  render();
+}
+
+/* ============================================================================
+ * 3-B. 빠른 입고 일괄 등록 모달 (+ 입고)
+ * ============================================================================ */
+export function openInboundModal(ctx, defaultDate = null) {
+  const ref = store.getReferenceDate();
+  let dateIso = defaultDate || ref;
+  let supplierFilter = "all";
+  let mode = "add"; // "add" | "replace"
+  let showInactive = false;
+  let rows = Array.from({ length: 6 }, () => ({ pid: "", qtyStr: "", note: "" }));
+
+  const syncRowsFromDom = () => {
+    const b = bodyEl();
+    if (!b) return;
+    b.querySelectorAll("tbody tr[data-ridx]").forEach((tr) => {
+      const idx = Number(tr.dataset.ridx);
+      if (!rows[idx]) return;
+      rows[idx].pid = tr.querySelector(".inb-pid")?.value || "";
+      rows[idx].qtyStr = tr.querySelector(".inb-qty")?.value || "";
+      rows[idx].note = tr.querySelector(".inb-note")?.value || "";
+    });
+  };
+
+  const getContextForDate = () => {
+    const ledgers = computeAllLedgers(store.state);
+    const snapshot = getStockSnapshot(store.state, ledgers, dateIso);
+    const mk = monthKeyFromIso(dateIso);
+    const dk = dateIso.slice(8, 10);
+    const existingDay = store.state.months[mk]?.days?.[dk] || {};
+    return { snapshot, existingDay };
+  };
+
+  const updateSummaryBadge = () => {
+    const b = bodyEl();
+    if (!b) return;
+    let cnt = 0;
+    let total = 0;
+    for (const r of rows) {
+      if (!r.pid || !String(r.qtyStr || "").trim()) continue;
+      const v = parseNumericInput(r.qtyStr);
+      if (typeof v === "number" && Number.isFinite(v)) {
+        cnt += 1;
+        total += v;
+      }
+    }
+    const el = b.querySelector("#inbSummary");
+    if (el) el.textContent = `입력 ${cnt}건 · 합계 ${fmtNum(total)}`;
+  };
+
+  const render = () => {
+    const allProds = store.state.products;
+    const sups = [...new Set(allProds.map((p) => (p.supplier || "").trim()).filter(Boolean))].sort();
+    const availProds = allProds.filter((p) => {
+      if (!showInactive && !p.active) return false;
+      if (supplierFilter !== "all") {
+        const s = (p.supplier || "").trim();
+        if (supplierFilter === "__none__" ? s !== "" : s !== supplierFilter) return false;
+      }
+      return true;
+    });
+    const { snapshot, existingDay } = getContextForDate();
+
+    const buildProdOptions = (selectedPid) => {
+      const hasSelectedInAvail = !selectedPid || availProds.some((p) => p.id === selectedPid);
+      const list = hasSelectedInAvail
+        ? availProds
+        : [allProds.find((p) => p.id === selectedPid), ...availProds].filter(Boolean);
+      return (
+        `<option value="">-- 품목 선택 --</option>` +
+        list
+          .map((p) => {
+            const stk = snapshot[p.id]?.asOfStock ?? 0;
+            const supTag = p.supplier ? `[${p.supplier}] ` : `[${p.category || "기타"}] `;
+            const pkTag = (p.packUnit || 1) > 1 ? ` · *${p.packUnit}` : "";
+            return `<option value="${p.id}" ${p.id === selectedPid ? "selected" : ""}>${escapeHtml(supTag + p.name)} (재고 ${fmtNum(stk)}${pkTag})</option>`;
+          })
+          .join("")
+      );
+    };
+
+    openModal({
+      title: "빠른 입고 일괄 등록",
+      size: "lg",
+      html: `
+        <div class="toolbar" style="margin-bottom:10px;padding:10px;background:#f8fafc;border:1px solid var(--border-soft);border-radius:8px;gap:8px;">
+          <label class="field-inline">
+            <strong>입고 날짜</strong>
+            <input type="date" id="inbDate" value="${dateIso}" class="input-sm" />
+            <span style="font-size:12px;color:var(--muted);">(${weekdayKo(dateIso)})</span>
+          </label>
+          <button class="btn btn-xs" data-qdate="-1">어제</button>
+          <button class="btn btn-xs" data-qdate="0">오늘</button>
+          <button class="btn btn-xs" data-qdate="1">내일</button>
+          <button class="btn btn-xs" data-qdate="2">모레</button>
+          <label class="field-inline" style="margin-left:auto;">
+            반영 방식
+            <select id="inbMode" class="input-sm">
+              <option value="add" ${mode === "add" ? "selected" : ""}>기존 입고에 더하기</option>
+              <option value="replace" ${mode === "replace" ? "selected" : ""}>기존 입고 덮어쓰기</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="toolbar" style="margin-bottom:10px;gap:6px;">
+          <select id="inbSup" class="input-sm">
+            <option value="all">전체 납품업체</option>
+            <option value="__none__" ${supplierFilter === "__none__" ? "selected" : ""}>(업체 미지정)</option>
+            ${sups.map((s) => `<option value="${escapeHtml(s)}" ${supplierFilter === s ? "selected" : ""}>${escapeHtml(s)}</option>`).join("")}
+          </select>
+          <button class="btn btn-sm" id="inbFillSup" ${supplierFilter === "all" ? "disabled" : ""} title="선택한 납품업체의 품목을 아래 리스트에 자동으로 채웁니다">업체 품목 채우기</button>
+          <label class="field-inline" style="cursor:pointer;">
+            <input type="checkbox" id="inbShowInact" ${showInactive ? "checked" : ""} />
+            추적중단 포함
+          </label>
+          <span class="badge badge-blue" id="inbSummary" style="margin-left:auto;"></span>
+        </div>
+
+        <div class="table-wrap" style="max-height:410px;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="center" style="width:32px;">#</th>
+                <th>품목</th>
+                <th class="num" style="width:74px;">기존 입고</th>
+                <th style="width:130px;">입고 수량</th>
+                <th style="width:160px;">메모 (선택)</th>
+                <th class="center" style="width:36px;"></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows
+                .map((r, idx) => {
+                  const exIn = r.pid ? existingDay[r.pid]?.[0] ?? null : null;
+                  const prod = r.pid ? allProds.find((p) => p.id === r.pid) : null;
+                  return `<tr data-ridx="${idx}">
+                    <td class="center" style="color:var(--muted);">${idx + 1}</td>
+                    <td>
+                      <select class="inb-pid input-sm" style="width:100%;max-width:340px;">
+                        ${buildProdOptions(r.pid)}
+                      </select>
+                    </td>
+                    <td class="num inb-ex" style="color:var(--muted);">${exIn === null ? "-" : fmtNum(exIn)}</td>
+                    <td>
+                      <input type="text" class="inb-qty input-sm" value="${escapeHtml(r.qtyStr)}" placeholder="${prod && (prod.packUnit || 1) > 1 ? `예: ${prod.packUnit} 또는 =2*${prod.packUnit}` : "수량 (예: 30)"}" style="width:120px;text-align:right;font-weight:700;" />
+                    </td>
+                    <td>
+                      <input type="text" class="inb-note input-sm" value="${escapeHtml(r.note)}" placeholder="입고 메모" style="width:150px;" />
+                    </td>
+                    <td class="center">
+                      <button class="btn btn-xs inb-del" title="행 삭제">×</button>
+                    </td>
+                  </tr>`;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="toolbar" style="margin-top:10px;">
+          <button class="btn btn-sm" id="inbAddRow">+ 행 추가</button>
+          <button class="btn btn-sm" id="inbAdd5">+ 5행 추가</button>
+          <span style="font-size:11.5px;color:var(--muted);margin-left:auto;">수량 칸에 <code>=3*30</code> 같은 수식도 입력 가능 · Enter로 다음 행 이동</span>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn" id="inbCancel">취소</button>
+        <button class="btn btn-primary" id="inbApply">✅ 입고 일괄 반영</button>
+      `,
+    });
+
+    const b = bodyEl();
+    const f = footerEl();
+    updateSummaryBadge();
+
+    b.querySelector("#inbDate").addEventListener("change", (e) => {
+      syncRowsFromDom();
+      dateIso = e.target.value || ref;
+      render();
+    });
+    b.querySelectorAll("[data-qdate]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncRowsFromDom();
+        dateIso = addDays(ref, Number(btn.dataset.qdate));
+        render();
+      });
+    });
+    b.querySelector("#inbMode").addEventListener("change", (e) => {
+      syncRowsFromDom();
+      mode = e.target.value;
+    });
+    b.querySelector("#inbSup").addEventListener("change", (e) => {
+      syncRowsFromDom();
+      supplierFilter = e.target.value;
+      render();
+    });
+    b.querySelector("#inbShowInact").addEventListener("change", (e) => {
+      syncRowsFromDom();
+      showInactive = e.target.checked;
+      render();
+    });
+    b.querySelector("#inbFillSup")?.addEventListener("click", () => {
+      syncRowsFromDom();
+      if (!availProds.length) return ctx.toast("해당 납품업체에 품목이 없습니다.", "warn");
+      const existingPids = new Set(rows.filter((r) => r.pid).map((r) => r.pid));
+      const nonEmpty = rows.filter((r) => r.pid || String(r.qtyStr || "").trim());
+      for (const p of availProds) {
+        if (!existingPids.has(p.id)) {
+          nonEmpty.push({ pid: p.id, qtyStr: "", note: "" });
+        }
+      }
+      rows = nonEmpty.length ? nonEmpty : [{ pid: "", qtyStr: "", note: "" }];
+      render();
+      bodyEl().querySelector(".inb-qty")?.focus();
+    });
+
+    b.querySelectorAll("tbody tr[data-ridx]").forEach((tr) => {
+      const idx = Number(tr.dataset.ridx);
+      const pidSel = tr.querySelector(".inb-pid");
+      const qtyInp = tr.querySelector(".inb-qty");
+      const noteInp = tr.querySelector(".inb-note");
+      const exCell = tr.querySelector(".inb-ex");
+
+      pidSel.addEventListener("change", () => {
+        rows[idx].pid = pidSel.value;
+        const exIn = pidSel.value ? existingDay[pidSel.value]?.[0] ?? null : null;
+        exCell.textContent = exIn === null ? "-" : fmtNum(exIn);
+        const prod = allProds.find((p) => p.id === pidSel.value);
+        qtyInp.placeholder = prod && (prod.packUnit || 1) > 1 ? `예: ${prod.packUnit} 또는 =2*${prod.packUnit}` : "수량 (예: 30)";
+        updateSummaryBadge();
+        if (pidSel.value) qtyInp.focus();
+      });
+      qtyInp.addEventListener("input", () => {
+        rows[idx].qtyStr = qtyInp.value;
+        updateSummaryBadge();
+      });
+      noteInp.addEventListener("input", () => {
+        rows[idx].note = noteInp.value;
+      });
+
+      const handleEnter = (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        syncRowsFromDom();
+        if (idx === rows.length - 1) {
+          rows.push({ pid: "", qtyStr: "", note: "" });
+          render();
+          const nextRow = bodyEl().querySelector(`tbody tr[data-ridx="${idx + 1}"]`);
+          nextRow?.querySelector(".inb-pid")?.focus();
+        } else {
+          const nextRow = bodyEl().querySelector(`tbody tr[data-ridx="${idx + 1}"]`);
+          const target = rows[idx + 1]?.pid ? nextRow?.querySelector(".inb-qty") : nextRow?.querySelector(".inb-pid");
+          target?.focus();
+        }
+      };
+      qtyInp.addEventListener("keydown", handleEnter);
+      noteInp.addEventListener("keydown", handleEnter);
+
+      tr.querySelector(".inb-del").addEventListener("click", () => {
+        syncRowsFromDom();
+        if (rows.length <= 1) {
+          rows = [{ pid: "", qtyStr: "", note: "" }];
+        } else {
+          rows.splice(idx, 1);
+        }
+        render();
+      });
+    });
+
+    b.querySelector("#inbAddRow").addEventListener("click", () => {
+      syncRowsFromDom();
+      rows.push({ pid: "", qtyStr: "", note: "" });
+      render();
+    });
+    b.querySelector("#inbAdd5").addEventListener("click", () => {
+      syncRowsFromDom();
+      for (let i = 0; i < 5; i++) rows.push({ pid: "", qtyStr: "", note: "" });
+      render();
+    });
+
+    f.querySelector("#inbCancel").addEventListener("click", closeModal);
+    f.querySelector("#inbApply").addEventListener("click", () => {
+      syncRowsFromDom();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) {
+        return ctx.toast("입고 날짜를 올바르게 선택하세요.", "warn");
+      }
+      const entries = [];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const rawQty = String(r.qtyStr || "").trim();
+        if (!r.pid && !rawQty) continue;
+        if (!r.pid) return ctx.toast(`${i + 1}번째 행의 품목을 선택하세요.`, "warn");
+        if (!rawQty) continue;
+        const val = parseNumericInput(rawQty);
+        if (val === undefined || val === null) {
+          return ctx.toast(`${i + 1}번째 행 수량("${rawQty}")을 숫자로 인식할 수 없습니다.`, "warn");
+        }
+        entries.push({ pid: r.pid, qty: val, note: String(r.note || "").trim() });
+      }
+      if (!entries.length) {
+        return ctx.toast("반영할 품목과 입고 수량을 최소 1건 입력하세요.", "warn");
+      }
+
+      // 같은 품목이 여러 행에 입력된 경우 합산
+      const merged = new Map();
+      for (const e of entries) {
+        const prev = merged.get(e.pid);
+        if (prev) {
+          prev.qty = Math.round((prev.qty + e.qty) * 10000) / 10000;
+          if (e.note) prev.note = prev.note ? `${prev.note} / ${e.note}` : e.note;
+        } else {
+          merged.set(e.pid, { ...e });
+        }
+      }
+
+      const mk = monthKeyFromIso(dateIso);
+      const dk = dateIso.slice(8, 10);
+      const names = [];
+      store.mutate(
+        (s) => {
+          const m = ensureMonth(s, mk);
+          if (!m.days[dk]) m.days[dk] = {};
+          for (const [pid, item] of merged.entries()) {
+            const p = s.products.find((x) => x.id === pid);
+            if (p) names.push(`${p.name}(${fmtNum(item.qty)})`);
+            if (m.productIds && !m.productIds.includes(pid)) m.productIds.push(pid);
+            const cur = m.days[dk][pid] ? [...m.days[dk][pid]] : [null, null, null];
+            const prevVal = Number(cur[0]) || 0;
+            const nextVal = mode === "add" ? Math.round((prevVal + item.qty) * 10000) / 10000 : item.qty;
+            cur[0] = nextVal;
+            m.days[dk][pid] = cur;
+            if (item.note) {
+              const nk = `${dk}:${pid}:in`;
+              m.notes[nk] = m.notes[nk] && mode === "add" ? `${m.notes[nk]}\n${item.note}` : item.note;
+            }
+          }
+        },
+        {
+          dirtyMonths: [mk],
+          reason: "replaceAll",
+          log: {
+            source: "inbound",
+            summary: `입고 등록 ${dateIso} (${mode === "add" ? "합산" : "덮어쓰기"}): ${names.slice(0, 4).join(", ")}${names.length > 4 ? ` 외 ${names.length - 4}건` : ""}`,
+          },
+        }
+      );
+      ctx.toast(`${dateIso} 입고 ${merged.size}품목 반영 완료! (Ctrl+Z로 취소 가능)`, "ok");
       closeModal();
     });
   };

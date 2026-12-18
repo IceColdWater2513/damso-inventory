@@ -1,4 +1,9 @@
-"""[상품별 출고반품 현황 (SND100HS_GOODS.aspx)] 전용 조회 드라이버 (단일 STA 스레드)."""
+"""익스트림포스 투트랙 조회 드라이버 (단일 STA 스레드).
+
+1. 출고관리 > 상품별 출고반품 현황 (SND100HS_GOODS.aspx): 출고일자 D+1 조회 -> D+0 출고량
+2. 발주관리 > 출고준비-총상품 (ORD100HS_GOODS.aspx): 출고준비상품 체크 해제 후 D+0 조회 -> 머리고기(발주량) 등
+※ 두 탭 모두 안 열려 있으면 MDI2_FrameSet(fn_CreateWin)으로 자동 오픈 후 조회합니다.
+"""
 
 from __future__ import annotations
 
@@ -33,7 +38,7 @@ def _to_num(val: Any) -> int | float:
         return 0
 
 
-def _read_dataset_rows(doc: Any) -> list[dict[str, Any]]:
+def _read_send_rows(doc: Any) -> list[dict[str, Any]]:
     raw = eval_js_json(
         doc,
         "var ds = document.getElementById('HBDataSet1');"
@@ -70,6 +75,44 @@ def _read_dataset_rows(doc: Any) -> list[dict[str, Any]]:
                 "realQty": _to_num(r["realQty"]),
                 "sendCount": int(_to_num(r["sendCount"])),
                 "returnCount": int(_to_num(r["returnCount"])),
+            }
+        )
+    return rows
+
+
+def _read_order_rows(doc: Any) -> list[dict[str, Any]]:
+    raw = eval_js_json(
+        doc,
+        "var ds = document.getElementById('HBDataSet1');"
+        "if (!ds) return [];"
+        "var out = [];"
+        "for (var i = 1; i <= ds.CountRow; i++) {"
+        "  var code = String(ds.NameValue(i, 'GOODS_CODE') || '').replace(/^\\s+|\\s+$/g, '');"
+        "  var name = String(ds.NameValue(i, 'GOODS_NAME') || '').replace(/^\\s+|\\s+$/g, '');"
+        "  if (!code) continue;"
+        "  out.push({"
+        "    type1: String(ds.NameValue(i, 'TYPE_NAME01') || ''),"
+        "    code: code,"
+        "    name: name,"
+        "    unit: String(ds.NameValue(i, 'UNIT') || ''),"
+        "    orderQty: String(ds.NameValue(i, 'ORDER_QTY') || '0'),"
+        "    confirmQty: String(ds.NameValue(i, 'CONFIRM_QTY') || '0'),"
+        "    orderCount: String(ds.NameValue(i, 'ORDER_COUNT') || '0')"
+        "  });"
+        "}"
+        "return out;",
+    )
+    rows: list[dict[str, Any]] = []
+    for r in raw or []:
+        rows.append(
+            {
+                "type1": r["type1"].strip(),
+                "code": r["code"].strip(),
+                "name": r["name"].strip(),
+                "unit": r["unit"].strip(),
+                "orderQty": _to_num(r["orderQty"]),
+                "confirmQty": _to_num(r["confirmQty"]),
+                "orderCount": int(_to_num(r["orderCount"])),
             }
         )
     return rows
@@ -116,6 +159,7 @@ def _read_page_state(doc: Any) -> dict[str, Any]:
         "  upjang: f && f.searchUpjangCodeTextBox ? String(f.searchUpjangCodeTextBox.value || '') : '',"
         "  dst: f && f.searchDstCodeTextBox ? String(f.searchDstCodeTextBox.value || '') : '',"
         "  step: f && f.menuStepDepthDropDownList ? String(f.menuStepDepthDropDownList.value || '0') : '0',"
+        "  sendGoodsChecked: f && f.sendGoodsCheckBox ? Boolean(f.sendGoodsCheckBox.checked) : false,"
         "  searchBool: typeof window.searchBool !== 'undefined' ? Boolean(window.searchBool) : false,"
         "  rowCount: ds ? Number(ds.CountRow || 0) : -1,"
         "  done: Boolean(window.__dinvDone),"
@@ -131,51 +175,75 @@ def _sta_get_status() -> dict[str, Any]:
             "connected": False,
             "windowTitle": "",
             "tabOpen": False,
+            "ordTabOpen": False,
             "message": "익스트림포스(Edge IE 모드) 창을 찾지 못했습니다.",
         }
-    doc = find_ie_document(win.hwnd, config.SND_GOODS_PAGE_HINT)
-    if not doc:
-        return {
-            "connected": True,
-            "windowTitle": win.title,
-            "tabOpen": False,
-            "message": "연결됨 ([상품별 출고반품 현황] 탭은 조회 시 자동으로 열립니다).",
-        }
-    st = _read_page_state(doc)
+    snd_doc = find_ie_document(win.hwnd, config.SND_GOODS_PAGE_HINT)
+    ord_doc = find_ie_document(win.hwnd, config.ORD_PREP_PAGE_HINT)
+    st = _read_page_state(snd_doc) if snd_doc else {}
+    ord_st = _read_page_state(ord_doc) if ord_doc else {}
+    parts = []
+    if snd_doc:
+        parts.append(f"출고반품({st.get('startDate', '')}, {st.get('rowCount', 0)}건)")
+    else:
+        parts.append("출고반품(조회 시 자동오픈)")
+    if ord_doc:
+        parts.append(f"출고준비-총상품({ord_st.get('startDate', '')}, {ord_st.get('rowCount', 0)}건)")
+    else:
+        parts.append("출고준비-총상품(조회 시 자동오픈)")
     return {
         "connected": True,
         "windowTitle": win.title,
-        "tabOpen": True,
+        "tabOpen": bool(snd_doc),
+        "ordTabOpen": bool(ord_doc),
         "currentStart": st.get("startDate", ""),
         "currentEnd": st.get("endDate", ""),
         "rowCount": st.get("rowCount", 0),
-        "message": f"연결됨 · 현재 화면 {st.get('startDate')}~{st.get('endDate')} ({st.get('rowCount', 0)}건)",
+        "message": "연결됨 · " + " / ".join(parts),
     }
 
 
-def _sta_query_span(start_date: str, end_date: str, force: bool = False) -> dict[str, Any]:
+def _sta_open_or_get_doc(
+    win_hwnd: int, *, window_id: str, menu_name: str, menu_url: str, page_hint: str
+) -> tuple[Any, bool]:
+    """탭이 이미 열려 있으면 가져오고, 안 열려 있으면 MDI2_FrameSet 으로 자동 오픈한다."""
+    doc = find_ie_document(win_hwnd, page_hint)
+    if doc is not None:
+        return doc, False
+    doc, err = activate_or_open_mdi_tab(
+        win_hwnd,
+        window_id=window_id,
+        menu_name=menu_name,
+        menu_url=menu_url,
+        page_hint=page_hint,
+        wait_sec=10.0,
+    )
+    if doc is None:
+        raise RuntimeError(err)
+    # 새로 열린 탭의 초기 자동 OnSearch()가 마무리되도록 잠시 대기
+    time.sleep(0.5)
+    return doc, True
+
+
+def _sta_query_snd_span(start_date: str, end_date: str, force: bool = False) -> dict[str, Any]:
     win = find_extremepos_window()
     if not win:
         raise RuntimeError(
             "익스트림포스(Edge IE 모드) 창을 찾지 못했습니다. "
             "Edge에서 익스트림포스에 로그인된 창을 열어 둔 상태에서 다시 시도해 주세요."
         )
-    doc = find_ie_document(win.hwnd, config.SND_GOODS_PAGE_HINT)
-    if doc is None:
-        doc, err = activate_or_open_mdi_tab(
-            win.hwnd,
-            window_id=config.SND_GOODS_WINDOW_ID,
-            menu_name=config.SND_GOODS_MENU_NAME,
-            menu_url=config.SND_GOODS_MENU_URL,
-            page_hint=config.SND_GOODS_PAGE_HINT,
-        )
-        if doc is None:
-            raise RuntimeError(err)
-        time.sleep(0.4)
+    doc, auto_opened = _sta_open_or_get_doc(
+        win.hwnd,
+        window_id=config.SND_GOODS_WINDOW_ID,
+        menu_name=config.SND_GOODS_MENU_NAME,
+        menu_url=config.SND_GOODS_MENU_URL,
+        page_hint=config.SND_GOODS_PAGE_HINT,
+    )
 
     st = _read_page_state(doc)
     already_loaded = (
         not force
+        and not auto_opened
         and st.get("searchBool")
         and st.get("startDate") == start_date
         and st.get("endDate") == end_date
@@ -188,7 +256,8 @@ def _sta_query_span(start_date: str, end_date: str, force: bool = False) -> dict
             "startDate": start_date,
             "endDate": end_date,
             "cached": True,
-            "rows": _read_dataset_rows(doc),
+            "autoOpened": False,
+            "rows": _read_send_rows(doc),
         }
 
     _install_load_hooks(doc)
@@ -208,6 +277,7 @@ def _sta_query_span(start_date: str, end_date: str, force: bool = False) -> dict
             "if (f.menuStepDepthDropDownList) f.menuStepDepthDropDownList.value = '0';"
             "f.startDateButton.value = s;"
             "f.endDateButton.value = e;"
+            "try { searchBool = false; } catch(ex) {}"
             "window.__dinvDone = false;"
             "window.__dinvErr = '';"
             "OnSearch();"
@@ -221,18 +291,100 @@ def _sta_query_span(start_date: str, end_date: str, force: bool = False) -> dict
             if cur.get("err"):
                 if "Session" in cur["err"]:
                     raise RuntimeError("익스트림포스 세션이 만료되었습니다. Edge에서 다시 로그인해 주세요.")
-                raise RuntimeError(f"익스트림포스 조회 오류: {cur['err']}")
+                raise RuntimeError(f"익스트림포스 출고반품 조회 오류: {cur['err']}")
             if cur.get("done") or cur.get("searchBool"):
                 break
         else:
-            raise RuntimeError(f"익스트림포스 조회 시간 초과 ({start_date}~{end_date})")
+            raise RuntimeError(f"익스트림포스 출고반품 조회 시간 초과 ({start_date}~{end_date})")
 
-        rows = _read_dataset_rows(doc)
         return {
             "startDate": start_date,
             "endDate": end_date,
             "cached": False,
-            "rows": rows,
+            "autoOpened": auto_opened,
+            "rows": _read_send_rows(doc),
+            "dialogs": watcher.messages,
+        }
+    finally:
+        watcher.stop()
+
+
+def _sta_query_ord_prep(target_date: str, force: bool = False) -> dict[str, Any]:
+    """발주관리 > 출고준비-총상품 (ORD100HS_GOODS.aspx): 출고준비상품 체크 해제 후 해당 일자 검색."""
+    win = find_extremepos_window()
+    if not win:
+        raise RuntimeError("익스트림포스(Edge IE 모드) 창을 찾지 못했습니다.")
+
+    doc, auto_opened = _sta_open_or_get_doc(
+        win.hwnd,
+        window_id=config.ORD_PREP_WINDOW_ID,
+        menu_name=config.ORD_PREP_MENU_NAME,
+        menu_url=config.ORD_PREP_MENU_URL,
+        page_hint=config.ORD_PREP_PAGE_HINT,
+    )
+
+    st = _read_page_state(doc)
+    already_loaded = (
+        not force
+        and not auto_opened
+        and st.get("searchBool")
+        and st.get("startDate") == target_date
+        and st.get("endDate") == target_date
+        and st.get("upjang") == ""
+        and st.get("dst") == ""
+        and st.get("step") == "0"
+        and st.get("sendGoodsChecked") is False
+    )
+    if already_loaded:
+        return {
+            "orderDate": target_date,
+            "cached": True,
+            "autoOpened": False,
+            "orderRows": _read_order_rows(doc),
+        }
+
+    _install_load_hooks(doc)
+    watcher = IeDialogWatcher(auto_confirm=True)
+    watcher.start()
+    try:
+        eval_js_json(
+            doc,
+            f"var d = {json.dumps(target_date)};"
+            "var f = document.forms[0] || window.form1;"
+            "try { msgBool = false; } catch(ex) {}"
+            "f.searchUpjangCodeTextBox.value = '';"
+            "f.searchUpjangNameTextBox.value = '모든매장';"
+            "f.searchDstCodeTextBox.value = '';"
+            "f.searchDstNameTextBox.value = '모든물류';"
+            "if (f.sendGoodsCheckBox) f.sendGoodsCheckBox.checked = false;"
+            "if (f.menuStepDepthDropDownList) f.menuStepDepthDropDownList.value = '0';"
+            "f.startDateButton.value = d;"
+            "f.endDateButton.value = d;"
+            "try { searchBool = false; } catch(ex) {}"
+            "window.__dinvDone = false;"
+            "window.__dinvErr = '';"
+            "OnSearch();"
+            "return true;",
+        )
+
+        deadline = time.monotonic() + config.QUERY_TIMEOUT_SEC
+        while time.monotonic() < deadline:
+            time.sleep(0.18)
+            cur = _read_page_state(doc)
+            if cur.get("err"):
+                if "Session" in cur["err"]:
+                    raise RuntimeError("익스트림포스 세션이 만료되었습니다. Edge에서 다시 로그인해 주세요.")
+                raise RuntimeError(f"출고준비-총상품 조회 오류: {cur['err']}")
+            if cur.get("done") or cur.get("searchBool"):
+                break
+        else:
+            raise RuntimeError(f"출고준비-총상품 조회 시간 초과 ({target_date})")
+
+        return {
+            "orderDate": target_date,
+            "cached": False,
+            "autoOpened": auto_opened,
+            "orderRows": _read_order_rows(doc),
             "dialogs": watcher.messages,
         }
     finally:
@@ -266,7 +418,7 @@ class _StaWorker:
     def call(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         fut: Future[Any] = Future()
         self._q.put((fn, args, kwargs, fut))
-        return fut.result(timeout=config.QUERY_TIMEOUT_SEC + 15.0)
+        return fut.result(timeout=config.QUERY_TIMEOUT_SEC + 20.0)
 
 
 @dataclass
@@ -277,7 +429,7 @@ class RangeJob:
     offset_days: int
     total: int
     completed: int = 0
-    status: str = "running"  # running | done | cancelled | error
+    status: str = "running"
     current_label: str = ""
     error: str = ""
     days: list[dict[str, Any]] = field(default_factory=list)
@@ -299,7 +451,7 @@ class RangeJob:
 
 
 class SndGoodsService:
-    """FastAPI 엔드포인트에서 사용하는 고수준 익스트림포스 조회 서비스."""
+    """FastAPI 엔드포인트에서 사용하는 투트랙 익스트림포스 조회 서비스."""
 
     def __init__(self) -> None:
         self._sta = _StaWorker()
@@ -309,20 +461,34 @@ class SndGoodsService:
     def status(self) -> dict[str, Any]:
         return self._sta.call(_sta_get_status)
 
-    def query_day(self, inv_date: str, offset_days: int = 1, force: bool = False) -> dict[str, Any]:
+    def query_day(
+        self,
+        inv_date: str,
+        offset_days: int = 1,
+        force: bool = False,
+        include_order_prep: bool = True,
+    ) -> dict[str, Any]:
         d_inv = date.fromisoformat(inv_date)
         d_send = d_inv + timedelta(days=offset_days)
         send_str = d_send.isoformat()
-        res = self._sta.call(_sta_query_span, send_str, send_str, force)
+        res = self._sta.call(_sta_query_snd_span, send_str, send_str, force)
         res["invDate"] = inv_date
         res["sendDate"] = send_str
+        if include_order_prep:
+            ord_res = self._sta.call(_sta_query_ord_prep, inv_date, force)
+            res["orderDate"] = ord_res["orderDate"]
+            res["orderRows"] = ord_res["orderRows"]
+            res["orderCached"] = ord_res["cached"]
+            res["orderAutoOpened"] = ord_res["autoOpened"]
+        else:
+            res["orderRows"] = []
         return res
 
     def fetch_catalog(self, days: int = 30) -> dict[str, Any]:
         days = max(1, min(90, int(days)))
         end_d = date.today() + timedelta(days=1)
         start_d = end_d - timedelta(days=days)
-        res = self._sta.call(_sta_query_span, start_d.isoformat(), end_d.isoformat(), False)
+        res = self._sta.call(_sta_query_snd_span, start_d.isoformat(), end_d.isoformat(), False)
         return {
             "startDate": start_d.isoformat(),
             "endDate": end_d.isoformat(),
@@ -345,6 +511,7 @@ class SndGoodsService:
         offset_days: int = 1,
         skip_saturdays: bool = False,
         force: bool = False,
+        include_order_prep: bool = True,
     ) -> RangeJob:
         d0 = date.fromisoformat(start_inv_date)
         d1 = date.fromisoformat(end_inv_date)
@@ -369,10 +536,8 @@ class SndGoodsService:
         )
         with self._jobs_lock:
             self._jobs[job.job_id] = job
-            # Keep only recent 20 jobs
             if len(self._jobs) > 20:
-                oldest = list(self._jobs.keys())[:-20]
-                for k in oldest:
+                for k in list(self._jobs.keys())[:-20]:
                     del self._jobs[k]
 
         def _worker() -> None:
@@ -384,8 +549,15 @@ class SndGoodsService:
                         return
                     inv_str = d_inv.isoformat()
                     send_str = (d_inv + timedelta(days=offset_days)).isoformat()
-                    job.current_label = f"{idx}/{len(targets)} 조회 중: 재고 {inv_str} ← 출고 {send_str}"
-                    res = self._sta.call(_sta_query_span, send_str, send_str, force)
+                    job.current_label = (
+                        f"{idx}/{len(targets)} 조회 중: 출고 {send_str}"
+                        + (f" + 발주 {inv_str}" if include_order_prep else "")
+                    )
+                    res = self._sta.call(_sta_query_snd_span, send_str, send_str, force)
+                    order_rows: list[dict[str, Any]] = []
+                    if include_order_prep:
+                        ord_res = self._sta.call(_sta_query_ord_prep, inv_str, force)
+                        order_rows = ord_res["orderRows"]
                     job.days.append(
                         {
                             "invDate": inv_str,
@@ -393,6 +565,7 @@ class SndGoodsService:
                             "cached": res["cached"],
                             "rowCount": len(res["rows"]),
                             "rows": res["rows"],
+                            "orderRows": order_rows,
                         }
                     )
                     job.completed = idx

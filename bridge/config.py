@@ -25,8 +25,8 @@ PORT = int(os.getenv("DAMSO_INV_PORT", "8788"))
 DOCS_DIR = PROJECT_ROOT / "docs"
 LOCAL_SEED_PATH = PROJECT_ROOT / "local_data" / "seed_2026.json"
 
-# 익스트림포스 ASP 창 & [상품별 출고반품 현황] 탭 상수
-EXTREMEPOS_WINDOW_PATTERN = "ExtremePOS ASP|FOOD|익스트림|상품별 출고반품"
+# 익스트림포스 ASP 창 & [상품별 출고반품 현황] / [출고준비-총상품] 탭 상수
+EXTREMEPOS_WINDOW_PATTERN = "ExtremePOS ASP|FOOD|익스트림|상품별 출고반품|출고준비-총상품"
 EXTREMEPOS_PROCESS_NAME = "msedge.exe"
 
 SND_GOODS_PAGE_HINT = "SND100HS_GOODS.aspx"
@@ -35,6 +35,14 @@ SND_GOODS_MENU_NAME = "상품별 출고반품 현황"
 SND_GOODS_MENU_URL = (
     "Send/SND100HS_GOODS.aspx"
     "?sectionID=005&sectionName=출고관리&programID=00007&programName=상품별 출고반품 현황"
+)
+
+ORD_PREP_PAGE_HINT = "ORD100HS_GOODS.aspx"
+ORD_PREP_WINDOW_ID = "00400008"
+ORD_PREP_MENU_NAME = "출고준비-총상품"
+ORD_PREP_MENU_URL = (
+    "Order/ORD100HS_GOODS.aspx"
+    "?sectionID=004&sectionName=발주관리&programID=00008&programName=출고준비-총상품"
 )
 
 QUERY_TIMEOUT_SEC = 25.0

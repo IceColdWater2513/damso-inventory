@@ -36,9 +36,10 @@ NAME_ALIASES: dict[str, str] = {
     "칼국수다대기": "(편백재)칼국수다대기",
 }
 
-# 2026-12-18 익스트림포스 SND100HS_GOODS.aspx 실데이터 기준 GOODS_CODE 매핑
+# 2026-12-18 익스트림포스 SND100HS_GOODS.aspx & ORD100HS_GOODS.aspx 실데이터 기준 GOODS_CODE 매핑
 VERIFIED_EPOS_CODES: dict[str, dict[str, str]] = {
-    "머리고기(2)": {"code": "70068", "name": "머리고기(시세변동)/두"},
+    "머리고기(발주량)": {"code": "70068", "name": "머리고기(시세변동)/두 [출고준비-총상품]", "source": "ord_prep"},
+    "머리고기(출고량)": {"code": "70068", "name": "머리고기(시세변동)/두 [출고반품현황]", "source": "snd_goods"},
     "곱창": {"code": "70136", "name": "곱창(포장 변경)"},
     "염통": {"code": "70005", "name": "염통(시세변동)"},
     "액상사골": {"code": "00036", "name": "액상사골(엑기스)"},
@@ -193,7 +194,10 @@ def _iter_sheet_products(ws: Any, theme: dict[int, str] | None = None) -> list[t
         base = NAME_ALIASES.get(base, base)
         cnt = counts.get(base, 0) + 1
         counts[base] = cnt
-        cname = base if cnt == 1 else f"{base}({cnt})"
+        if base == "머리고기":
+            cname = "머리고기(발주량)" if cnt == 1 else ("머리고기(출고량)" if cnt == 2 else f"{base}({cnt})")
+        else:
+            cname = base if cnt == 1 else f"{base}({cnt})"
         bg = _color_hex(ws.cell(1, c).fill.fgColor, theme) if theme is not None else "#E2E8F0"
         out.append((c, cname, bg))
     return out
@@ -224,19 +228,27 @@ def convert_folder(folder: Path) -> dict[str, Any]:
         cat, warn_days = COLOR_CATEGORY.get(bg, ("기타", 7))
         epos = VERIFIED_EPOS_CODES.get(cname, {})
         note = ""
-        if cname == "머리고기(2)":
-            note = "2026.02~12 엑셀 두 번째 머리고기 열(G:J)"
+        if cname == "머리고기(발주량)":
+            note = "익스트림포스 발주관리>출고준비-총상품(D+0 발주량) 투트랙"
+        elif cname == "머리고기(출고량)":
+            note = "익스트림포스 출고관리>상품별 출고반품현황(D+1 출고량) 투트랙"
         products.append(
             {
                 "id": pid,
                 "name": cname,
                 "color": bg,
                 "category": cat,
+                "supplier": "",
                 "active": True,
                 "eposCode": epos.get("code", ""),
                 "eposName": epos.get("name", ""),
+                "eposSource": epos.get("source", "snd_goods"),
                 "eposMultiplier": 1,
                 "packUnit": _parse_pack_size(cname),
+                "orderRoundMode": "round",
+                "orderAvgDays": 0,
+                "arrivalMode": "lead",
+                "leadDays": 1,
                 "dangerDays": 3,
                 "warnDays": warn_days,
                 "targetDays": max(10, warn_days * 2),

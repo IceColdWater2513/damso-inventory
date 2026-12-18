@@ -19,6 +19,7 @@ import { weatherIcon } from "./weather.js";
 
 const ui = {
   filterCat: "all",
+  filterSupplier: "all",
   search: "",
   showInactive: false,
   mobileCardMode: true,
@@ -57,11 +58,20 @@ export function renderLedger(container, ctx) {
   const { metrics } = computeProductMetrics(state, ledgers, snapshot, { refDate });
 
   const categories = [...new Set(state.products.map((p) => p.category || "기타"))];
+  const suppliers = [...new Set(state.products.map((p) => (p.supplier || "").trim()).filter(Boolean))].sort((a, b) =>
+    a.localeCompare(b, "ko")
+  );
+  if (ui.filterSupplier !== "all" && ui.filterSupplier !== "__none__" && !suppliers.includes(ui.filterSupplier)) {
+    ui.filterSupplier = "all";
+  }
   const q = ui.search.trim().toLowerCase();
   const visibleProds = state.products.filter((p) => {
     if (!ui.showInactive && !p.active) return false;
     if (ui.filterCat !== "all" && (p.category || "기타") !== ui.filterCat) return false;
-    if (q && !p.name.toLowerCase().includes(q)) return false;
+    const sup = (p.supplier || "").trim();
+    if (ui.filterSupplier === "__none__" && sup) return false;
+    if (ui.filterSupplier !== "all" && ui.filterSupplier !== "__none__" && sup !== ui.filterSupplier) return false;
+    if (q && !p.name.toLowerCase().includes(q) && !sup.toLowerCase().includes(q)) return false;
     return true;
   });
 
@@ -104,6 +114,11 @@ export function renderLedger(container, ctx) {
           <select id="lCat" class="input-sm">
             <option value="all">전체 분류</option>
             ${categories.map((c) => `<option value="${escapeHtml(c)}" ${ui.filterCat === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}
+          </select>
+          <select id="lSupplier" class="input-sm">
+            <option value="all">전체 납품업체</option>
+            ${suppliers.map((sup) => `<option value="${escapeHtml(sup)}" ${ui.filterSupplier === sup ? "selected" : ""}>${escapeHtml(sup)}</option>`).join("")}
+            <option value="__none__" ${ui.filterSupplier === "__none__" ? "selected" : ""}>(미지정)</option>
           </select>
           <label class="field-inline" style="cursor:pointer;">
             <input type="checkbox" id="lShowInactive" ${ui.showInactive ? "checked" : ""} />
@@ -185,6 +200,10 @@ export function renderLedger(container, ctx) {
   lSearch?.addEventListener("compositionend", applyLedgerSearch);
   container.querySelector("#lCat").addEventListener("change", (e) => {
     ui.filterCat = e.target.value;
+    renderLedger(container, ctx);
+  });
+  container.querySelector("#lSupplier")?.addEventListener("change", (e) => {
+    ui.filterSupplier = e.target.value;
     renderLedger(container, ctx);
   });
   container.querySelector("#lShowInactive").addEventListener("change", (e) => {

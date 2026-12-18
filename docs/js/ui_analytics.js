@@ -156,6 +156,9 @@ export function renderAnalytics(container, ctx, { skipAutoFetch = false } = {}) 
     queueMicrotask(() => refreshWeatherData({ includeFullHistory: false, silent: true }, container, ctx));
   }
   const categories = [...new Set(state.products.map((p) => p.category || "기타"))];
+  const suppliers = [...new Set(state.products.map((p) => (p.supplier || "").trim()).filter(Boolean))].sort((a, b) =>
+    a.localeCompare(b, "ko")
+  );
   const wxKeys = Object.keys(state.weather || {}).sort();
   const wxCount = wxKeys.length;
   const wxSpan = wxCount ? `${wxKeys[0]} ~ ${wxKeys[wxKeys.length - 1]}` : "없음";
@@ -282,6 +285,18 @@ export function renderAnalytics(container, ctx, { skipAutoFetch = false } = {}) 
                   )
                   .join("")}
               </optgroup>
+              ${
+                suppliers.length
+                  ? `<optgroup label="납품업체별 합계">
+                      ${suppliers
+                        .map(
+                          (sup) =>
+                            `<option value="SUP:${escapeHtml(sup)}" ${ui.target === "SUP:" + sup ? "selected" : ""}>[업체] ${escapeHtml(sup)}</option>`
+                        )
+                        .join("")}
+                    </optgroup>`
+                  : ""
+              }
               <optgroup label="개별 품목">
                 ${state.products
                   .map(

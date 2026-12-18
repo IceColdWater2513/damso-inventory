@@ -14,6 +14,7 @@ import {
   openCompareModal,
   openEposModal,
   openExcelModal,
+  openInboundModal,
   openProductsModal,
   openSettingsModal,
 } from "./ui_modals.js";
@@ -124,8 +125,8 @@ const ctx = {
   openEposModal(s, e) {
     openEposModal(ctx, s, e);
   },
-  openProductsModal() {
-    openProductsModal(ctx);
+  openProductsModal(subTab) {
+    openProductsModal(ctx, subTab);
   },
   openSettingsModal(tab) {
     openSettingsModal(ctx, tab);
@@ -135,6 +136,9 @@ const ctx = {
   },
   openCompareModal(a, b) {
     openCompareModal(ctx, a, b);
+  },
+  openInboundModal(defaultDate) {
+    openInboundModal(ctx, defaultDate);
   },
   async onLoadLocalSeed() {
     try {
@@ -210,6 +214,7 @@ async function bootstrap() {
     toast(`[${store.getActiveBook().name}]로 전환했습니다.`);
   });
   document.getElementById("btnBooks")?.addEventListener("click", () => openBooksModal(ctx));
+  document.getElementById("btnInbound")?.addEventListener("click", () => openInboundModal(ctx));
   document.getElementById("btnCompare")?.addEventListener("click", () => openCompareModal(ctx));
   document.getElementById("btnEpos")?.addEventListener("click", () => openEposModal(ctx));
   document.getElementById("btnExcel")?.addEventListener("click", () => openExcelModal(ctx, "export"));

@@ -52,22 +52,26 @@ export async function fetchLocalSeed() {
   return await resp.json();
 }
 
-export async function queryEposDay(invDate, offsetDays = 1, force = false) {
+export async function queryEposDay(invDate, offsetDays = 1, force = false, includeOrderPrep = true) {
   const resp = await fetch(`${baseUrl()}/api/epos/query-day`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ invDate, offsetDays, force }),
+    body: JSON.stringify({ invDate, offsetDays, force, includeOrderPrep }),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok || !data.ok) throw new Error(data.detail || `조회 실패 (${resp.status})`);
   return data;
 }
 
-export async function startEposRangeJob(startInvDate, endInvDate, { offsetDays = 1, skipSaturdays = false, force = false } = {}) {
+export async function startEposRangeJob(
+  startInvDate,
+  endInvDate,
+  { offsetDays = 1, skipSaturdays = false, force = false, includeOrderPrep = true } = {}
+) {
   const resp = await fetch(`${baseUrl()}/api/epos/query-range`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ startInvDate, endInvDate, offsetDays, skipSaturdays, force }),
+    body: JSON.stringify({ startInvDate, endInvDate, offsetDays, skipSaturdays, force, includeOrderPrep }),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok || !data.ok) throw new Error(data.detail || `구간 조회 시작 실패 (${resp.status})`);
@@ -100,63 +104,69 @@ export async function fetchEposCatalog(days = 30) {
 }
 
 /**
- * 익스트림포스 단일 일자 rows → 전산재고 품목별 출고수량 매핑
- * 반환:
- *   matched: [{ product, qty, sendQty, returnQty, realQty, eposRow, existing }]
- *   skippedInactive: [{ product, eposRow }]
- *   returns: [{ product, eposRow }]
- *   unmatchedEpos: [eposRow]
- *   zeroActive: [product] (매핑되어 있고 활성인데 해당일 출고가 0인 품목)
+ * 익스트림포스 단일 일자 rows(출고반품현황) + orderRows(출고준비-총상품) → 전산재고 품목별 수량 매핑
  */
-export function mapEposDayRows(rows, products, existingDayMap = {}, qtyField = "SEND_QTY") {
-  const byCode = new Map();
+export function mapEposDayRows(rows, products, existingDayMap = {}, qtyField = "SEND_QTY", orderRows = []) {
+  const byCodeSend = new Map();
   for (const r of rows || []) {
-    if (r.code) byCode.set(String(r.code).trim(), r);
+    if (r.code) byCodeSend.set(String(r.code).trim(), r);
+  }
+  const byCodeOrd = new Map();
+  for (const r of orderRows || []) {
+    if (r.code) byCodeOrd.set(String(r.code).trim(), r);
   }
 
   const matched = [];
   const skippedInactive = [];
   const returns = [];
   const zeroActive = [];
-  const usedCodes = new Set();
+  const usedSendCodes = new Set();
 
   for (const p of products) {
     const code = String(p.eposCode || "").trim();
     if (!code) continue;
-    const row = byCode.get(code);
+    const isOrd = p.eposSource === "ord_prep";
+    const row = isOrd ? byCodeOrd.get(code) : byCodeSend.get(code);
     if (!p.active) {
       if (row) {
-        usedCodes.add(code);
+        if (!isOrd) usedSendCodes.add(code);
         skippedInactive.push({ product: p, eposRow: row });
       }
       continue;
     }
     const existing = existingDayMap?.[p.id]?.[1] ?? null;
     if (!row) {
-      zeroActive.push({ product: p, existing });
+      zeroActive.push({ product: p, existing, sourceTag: isOrd ? "발주량" : "출고량" });
       continue;
     }
-    usedCodes.add(code);
+    if (!isOrd) usedSendCodes.add(code);
     const mult = Number(p.eposMultiplier) || 1;
-    const rawQty = qtyField === "REAL_QTY" ? Number(row.realQty || 0) : Number(row.sendQty || 0);
-    const qty = Math.abs(rawQty * mult - Math.round(rawQty * mult)) < 1e-9
-      ? Math.round(rawQty * mult)
-      : Math.round(rawQty * mult * 10000) / 10000;
+    const rawQty = isOrd
+      ? Number(row.orderQty || 0)
+      : qtyField === "REAL_QTY"
+        ? Number(row.realQty || 0)
+        : Number(row.sendQty || 0);
+    const qty =
+      Math.abs(rawQty * mult - Math.round(rawQty * mult)) < 1e-9
+        ? Math.round(rawQty * mult)
+        : Math.round(rawQty * mult * 10000) / 10000;
+    const retQty = isOrd ? 0 : Number(row.returnQty || 0);
     const item = {
       product: p,
       qty,
-      sendQty: row.sendQty,
-      returnQty: row.returnQty,
-      realQty: row.realQty,
+      sendQty: isOrd ? row.orderQty : row.sendQty,
+      returnQty: retQty,
+      realQty: isOrd ? row.orderQty : row.realQty,
+      sourceTag: isOrd ? "발주량(총상품)" : "출고량",
       eposRow: row,
       existing,
       changed: existing !== qty,
     };
     matched.push(item);
-    if (Number(row.returnQty) > 0) returns.push(item);
+    if (retQty > 0) returns.push(item);
   }
 
-  const unmatchedEpos = (rows || []).filter((r) => !usedCodes.has(String(r.code).trim()));
+  const unmatchedEpos = (rows || []).filter((r) => !usedSendCodes.has(String(r.code).trim()));
   return { matched, skippedInactive, returns, zeroActive, unmatchedEpos };
 }
 

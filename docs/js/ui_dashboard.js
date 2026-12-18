@@ -18,8 +18,9 @@ import {
 const uiState = {
   filterStatus: "all", // all | alert | neg | danger | warn | ok | idle | inactive
   filterCat: "all",
+  filterSupplier: "all",
   search: "",
-  sortBy: "daysLeft", // daysLeft | status | name | stock | dailyAvg | trend | order
+  sortBy: "daysLeft", // daysLeft | status | name | supplier | stock | dailyAvg | trend | order
   sortDir: 1,
 };
 
@@ -76,7 +77,7 @@ export function renderDashboard(container, ctx) {
   const s = state.settings;
   const ledgers = computeAllLedgers(state);
   const snapshot = getStockSnapshot(state, ledgers, refDate);
-  const { startDate, endDate, refHasAnyOut, metrics } = computeProductMetrics(state, ledgers, snapshot, {
+  const { startDate, endDate, prevStart, prevEnd, refHasAnyOut, metrics } = computeProductMetrics(state, ledgers, snapshot, {
     refDate,
   });
   const missingDays = getMissingOutboundDays(state, refDate, 7);
@@ -103,6 +104,12 @@ export function renderDashboard(container, ctx) {
   futureList.sort((a, b) => a.date.localeCompare(b.date) || a.product.name.localeCompare(b.product.name));
 
   const categories = [...new Set(state.products.map((p) => p.category || "기타"))];
+  const suppliers = [...new Set(state.products.map((p) => (p.supplier || "").trim()).filter(Boolean))].sort((a, b) =>
+    a.localeCompare(b, "ko")
+  );
+  if (uiState.filterSupplier !== "all" && uiState.filterSupplier !== "__none__" && !suppliers.includes(uiState.filterSupplier)) {
+    uiState.filterSupplier = "all";
+  }
 
   // Filter & sort rows
   const q = uiState.search.trim().toLowerCase();
@@ -111,7 +118,10 @@ export function renderDashboard(container, ctx) {
       const m = metrics[p.id];
       if (!s.showInactive && !p.active && uiState.filterStatus !== "inactive") return false;
       if (uiState.filterCat !== "all" && (p.category || "기타") !== uiState.filterCat) return false;
-      if (q && !p.name.toLowerCase().includes(q) && !(p.category || "").toLowerCase().includes(q)) return false;
+      const sup = (p.supplier || "").trim();
+      if (uiState.filterSupplier === "__none__" && sup) return false;
+      if (uiState.filterSupplier !== "all" && uiState.filterSupplier !== "__none__" && sup !== uiState.filterSupplier) return false;
+      if (q && !p.name.toLowerCase().includes(q) && !(p.category || "").toLowerCase().includes(q) && !sup.toLowerCase().includes(q)) return false;
       if (uiState.filterStatus === "alert") return ["negative", "danger", "warn"].includes(m.status);
       if (uiState.filterStatus === "neg") return m.status === "negative";
       if (uiState.filterStatus === "danger") return m.status === "danger";
@@ -231,10 +241,15 @@ export function renderDashboard(container, ctx) {
         </div>
 
         <div class="toolbar" style="margin-bottom:10px;">
-          <input type="text" id="dSearch" placeholder="품목명/분류 검색..." value="${escapeHtml(uiState.search)}" class="input-sm" style="min-width:170px;" />
+          <input type="text" id="dSearch" placeholder="품목명/분류/납품업체 검색..." value="${escapeHtml(uiState.search)}" class="input-sm" style="min-width:175px;" />
           <select id="dCat" class="input-sm">
             <option value="all">전체 분류</option>
             ${categories.map((c) => `<option value="${escapeHtml(c)}" ${uiState.filterCat === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}
+          </select>
+          <select id="dSupplier" class="input-sm">
+            <option value="all">전체 납품업체</option>
+            ${suppliers.map((sup) => `<option value="${escapeHtml(sup)}" ${uiState.filterSupplier === sup ? "selected" : ""}>${escapeHtml(sup)}</option>`).join("")}
+            <option value="__none__" ${uiState.filterSupplier === "__none__" ? "selected" : ""}>(업체 미지정)</option>
           </select>
           <select id="dStatus" class="input-sm">
             <option value="all" ${uiState.filterStatus === "all" ? "selected" : ""}>전체 상태</option>
@@ -259,21 +274,22 @@ export function renderDashboard(container, ctx) {
             <thead>
               <tr>
                 <th data-sort="name">품목명</th>
+                <th data-sort="supplier">납품업체</th>
                 <th class="center" data-sort="status">상태</th>
                 <th class="num" data-sort="stock">기준일 재고</th>
                 <th class="num">입고예정</th>
-                <th class="num" data-sort="dailyAvg">${s.avgMode === "active" ? "출고일 평균" : "일평균"}</th>
-                <th class="num">주평균</th>
-                <th class="num">월평균</th>
-                <th class="num" data-sort="trend">전기 대비</th>
+                <th class="num" data-sort="dailyAvg" title="${startDate} ~ ${endDate} 평균 (${s.avgMode === "active" ? "출고일만" : "달력일"} 기준)">${s.avgMode === "active" ? "출고일 평균" : "일평균"} ⓘ</th>
+                <th class="num" title="${startDate} ~ ${endDate} 기준 주평균 (달력 일평균 × 7)">주평균 ⓘ</th>
+                <th class="num" title="${startDate} ~ ${endDate} 기준 월평균 (달력 일평균 × 30.4)">월평균 ⓘ</th>
+                <th class="num" data-sort="trend" title="최근(${startDate} ~ ${endDate}) vs 전기(${prevStart} ~ ${prevEnd})">전기 대비 ⓘ</th>
                 <th class="num" data-sort="daysLeft">보유일수 (기준)</th>
-                <th class="num" data-sort="order" title="목표 보유일수 기준, 발주단위(*N) 올림">추천 발주</th>
+                <th class="num" data-sort="order" title="품목별 [발주공식]: 기준평균 · 입고일(리드타임/요일) · 입고일 목표일치 · 발주단위 반올림/올림">추천 발주 ⓘ</th>
                 <th class="center">임계(위험/주의)</th>
               </tr>
             </thead>
             <tbody>
-              ${rows.map((p) => renderProductRow(p, metrics[p.id], snapshot[p.id])).join("")}
-              ${!rows.length ? `<tr><td colspan="11" class="center" style="padding:24px;color:var(--muted);">조건에 맞는 품목이 없습니다.</td></tr>` : ""}
+              ${rows.map((p) => renderProductRow(p, metrics[p.id], snapshot[p.id], s.avgMode)).join("")}
+              ${!rows.length ? `<tr><td colspan="12" class="center" style="padding:24px;color:var(--muted);">조건에 맞는 품목이 없습니다.</td></tr>` : ""}
             </tbody>
           </table>
         </div>
@@ -380,6 +396,10 @@ export function renderDashboard(container, ctx) {
     uiState.filterCat = e.target.value;
     renderDashboard(container, ctx);
   });
+  container.querySelector("#dSupplier")?.addEventListener("change", (e) => {
+    uiState.filterSupplier = e.target.value;
+    renderDashboard(container, ctx);
+  });
   container.querySelector("#dStatus")?.addEventListener("change", (e) => {
     uiState.filterStatus = e.target.value;
     renderDashboard(container, ctx);
@@ -404,7 +424,7 @@ export function renderDashboard(container, ctx) {
   });
 }
 
-function renderProductRow(p, m, sn) {
+function renderProductRow(p, m, sn, avgMode = "calendar") {
   const rowCls =
     m.status === "negative"
       ? "row-neg"
@@ -459,26 +479,41 @@ function renderProductRow(p, m, sn) {
           ? `<span class="pct-down">▼${fmtDec(Math.abs(m.trendPct), 0)}%</span>`
           : `<span class="pct-flat">${fmtDec(m.trendPct, 0)}%</span>`;
 
+  const dayDenom = avgMode === "active" ? `출고일 ${m.activeDays}일` : `달력 ${m.calDays}일`;
+  const tipDaily = `${m.startDate} ~ ${m.endDate} 평균 (총 ${fmtNum(m.totalUsed)} ÷ ${dayDenom})`;
+  const tipWeekly = `${m.startDate} ~ ${m.endDate} 기준 주평균 (달력 일평균 ${fmtDec(m.calDailyAvg, 2)} × 7)`;
+  const tipMonthly = `${m.startDate} ~ ${m.endDate} 기준 월평균 (달력 일평균 ${fmtDec(m.calDailyAvg, 2)} × 30.4)`;
+  const tipTrend = `최근(${m.startDate} ~ ${m.endDate}, 일 ${fmtDec(m.calDailyAvg, 1)}) vs 전기(${m.prevStart} ~ ${m.prevEnd}, 일 ${fmtDec(m.prevDaily, 1)})`;
+  const ri = m.reorderInfo;
+  const tipOrder = ri?.formulaText || "";
+  const arrTag =
+    ri && m.suggestedOrder > 0
+      ? `<div style="font-size:10px;color:var(--muted);">${ri.arrivalDate.slice(5)}입고·${p.packUnit > 1 ? `*${p.packUnit}` : "낱개"}</div>`
+      : "";
+
   return `
-    <tr class="${rowCls}" data-pid="${p.id}" style="cursor:pointer;" title="클릭하면 기온·수요예측에서 이 품목 상세 보기">
-      <td>
+    <tr class="${rowCls}" data-pid="${p.id}" style="cursor:pointer;">
+      <td title="클릭하면 기온·수요예측에서 이 품목 상세 보기">
         <span class="swatch" style="background:${p.color};"></span>
         <strong>${escapeHtml(p.name)}</strong>
         ${!p.eposCode && p.active ? `<span title="익스트림포스 코드 미매핑" style="font-size:10px;color:#b45309;margin-left:3px;">●</span>` : ""}
       </td>
+      <td style="font-size:12px;color:var(--muted);">${p.supplier ? escapeHtml(p.supplier) : `<span style="color:#cbd5e1;">-</span>`}</td>
       <td class="center"><span class="badge ${bCls}">${bTxt}</span></td>
       <td class="num" style="font-weight:800;${sn.asOfStock < 0 ? "color:var(--neg);" : ""}">${fmtNum(sn.asOfStock)}</td>
       <td class="num">${sn.futureIn > 0 ? `<span style="color:var(--in-color);font-weight:700;">+${fmtNum(sn.futureIn)}</span>` : `<span style="color:#cbd5e1;">-</span>`}</td>
-      <td class="num">${fmtDec(m.dailyAvg, 1)}</td>
-      <td class="num">${fmtDec(m.weeklyAvg, 0)}</td>
-      <td class="num">${fmtDec(m.monthlyAvg, 0)}</td>
-      <td class="num">${trendHtml}</td>
+      <td class="num" title="${escapeHtml(tipDaily)}">${fmtDec(m.dailyAvg, 1)}</td>
+      <td class="num" title="${escapeHtml(tipWeekly)}">${fmtDec(m.weeklyAvg, 0)}</td>
+      <td class="num" title="${escapeHtml(tipMonthly)}">${fmtDec(m.monthlyAvg, 0)}</td>
+      <td class="num" title="${escapeHtml(tipTrend)}">${trendHtml}</td>
       <td class="num">
         ${p.active && m.status !== "idle" ? `<span class="days-bar"><i style="width:${barPct}%;background:${barColor};"></i></span>` : ""}
         <strong>${dlStr}</strong>
         ${dlSub}
       </td>
-      <td class="num">${m.suggestedOrder > 0 ? `<strong style="color:var(--navy);">${fmtNum(m.suggestedOrder)}</strong>${p.packUnit > 1 ? `<span style="font-size:10.5px;color:var(--muted);"> (*${p.packUnit})</span>` : ""}` : `<span style="color:#cbd5e1;">-</span>`}</td>
+      <td class="num" title="${escapeHtml(tipOrder)}">
+        ${m.suggestedOrder > 0 ? `<strong style="color:var(--navy);">${fmtNum(m.suggestedOrder)}</strong>${arrTag}` : `<span style="color:#cbd5e1;">-</span>`}
+      </td>
       <td class="center" style="font-size:11.5px;color:var(--muted);">${m.dangerTh}일 / ${m.warnTh}일</td>
     </tr>
   `;
@@ -492,6 +527,9 @@ function compareProducts(a, b, metrics, snapshot) {
   switch (uiState.sortBy) {
     case "name":
       diff = a.name.localeCompare(b.name, "ko");
+      break;
+    case "supplier":
+      diff = (a.supplier || "힣").localeCompare(b.supplier || "힣", "ko");
       break;
     case "status":
       diff = (rank[ma.status] ?? 9) - (rank[mb.status] ?? 9);

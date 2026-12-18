@@ -300,6 +300,9 @@ export function buildOutboundSeries(state, target = "ALL", { includeAdd = false,
   } else if (target.startsWith("CAT:")) {
     const cat = target.slice(4);
     targetProds = active.filter((p) => p.category === cat);
+  } else if (target.startsWith("SUP:")) {
+    const sup = target.slice(4);
+    targetProds = active.filter((p) => (p.supplier || "") === sup);
   } else {
     targetProds = state.products.filter((p) => p.id === target);
   }
