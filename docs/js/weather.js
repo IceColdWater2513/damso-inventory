@@ -31,10 +31,10 @@ export async function fetchWeatherForecast(lat, lon, days = 16) {
     `https://api.open-meteo.com/v1/forecast` +
     `?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}` +
     `&forecast_days=${Math.min(16, Math.max(7, days))}&past_days=7` +
-    `&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,precipitation_sum,weathercode` +
+    `&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,weathercode` +
     `&timezone=Asia%2FSeoul`;
   const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`기온 예보 API 오류 (${resp.status})`);
+  if (!resp.ok) throw new Error(`일기예보 API 오류 (${resp.status})`);
   const data = await resp.json();
   return parseOpenMeteoDaily(data.daily);
 }
@@ -49,17 +49,36 @@ function parseOpenMeteoDaily(daily) {
     const min = daily.temperature_2m_min?.[i];
     const rain = daily.precipitation_sum?.[i];
     const code = daily.weathercode?.[i];
+    const pop = daily.precipitation_probability_max?.[i];
     if (mean === null || mean === undefined) continue;
-    // Compact array: [mean, min, max, rain, code]
-    out[t] = [
+    // Compact array: [mean, min, max, rain, code, pop?] (5-elem history stays compatible)
+    const entry = [
       Math.round(mean * 10) / 10,
       min != null ? Math.round(min * 10) / 10 : null,
       max != null ? Math.round(max * 10) / 10 : null,
       rain != null ? Math.round(rain * 10) / 10 : 0,
       code ?? 0,
     ];
+    if (pop != null) entry.push(Math.round(pop));
+    out[t] = entry;
   }
   return out;
+}
+
+export function weatherLabel(code) {
+  if (code === undefined || code === null) return "";
+  if (code === 0) return "맑음";
+  if (code === 1) return "대체로 맑음";
+  if (code === 2) return "구름 조금";
+  if (code === 3) return "흐림";
+  if (code >= 45 && code <= 48) return "안개";
+  if (code >= 51 && code <= 57) return "이슬비";
+  if (code >= 61 && code <= 67) return "비";
+  if (code >= 71 && code <= 77) return "눈";
+  if (code >= 80 && code <= 82) return "소나기";
+  if (code >= 85 && code <= 86) return "눈소나기";
+  if (code >= 95) return "뇌우";
+  return "구름";
 }
 
 export function weatherIcon(code, mean) {
@@ -407,7 +426,43 @@ export function forecastOutbound(state, target, refDate, forecastMap = {}, horiz
   };
 
   // Temperature elasticity (dampened by |corr| so weak correlations don't add noise)
+  const useWeather = opts.useWeather !== false;
   const corrStrength = analysis.corr !== null ? Math.min(1, Math.abs(analysis.corr) / 0.5) : 0;
+
+  // Precipitation factor map relative to clear/dry days (reduces seasonal confounding)
+  const rainMap = new Map(analysis.byRain.map((g) => [g.label, g]));
+  const clearAvg = rainMap.get("맑음/무강수 (<1mm)")?.avg || analysis.baseline;
+  const getRainFactor = (rain, code, pop) => {
+    if (!useWeather || clearAvg <= 0) return 1;
+    const isSnow = (code >= 71 && code <= 77) || (code >= 85 && code <= 86);
+    const isWetCode = code >= 51 && code <= 99;
+    let bucketKey = null;
+    if (rain >= 10) bucketKey = "강수 많음 (≥10mm)";
+    else if (rain >= 1 || (isWetCode && (pop == null || pop >= 50))) bucketKey = "비/눈 (1~10mm)";
+    if (!bucketKey) return 1;
+    const b = rainMap.get(bucketKey);
+    if (!b || b.count < 3) {
+      // Tiny-sample fallback: gentle empirical bump on snow/rain when no history exists
+      return isSnow ? 1.04 : 1;
+    }
+    const rawRatio = b.avg / clearAvg;
+    const w = Math.min(1, b.count / 8) * 0.7;
+    const probWeight = pop != null ? Math.max(0.35, Math.min(1, pop / 100)) : 1;
+    return Math.max(0.8, Math.min(1.25, 1 + (rawRatio - 1) * w * probWeight));
+  };
+
+  // Day-over-day temperature delta factor (e.g., sudden cold snap)
+  const deltaMap = new Map(analysis.byDelta.map((g) => [g.label, g]));
+  const flatAvg = deltaMap.get("유지 (-2~+2°C)")?.avg || analysis.baseline;
+  const getDeltaFactor = (delta) => {
+    if (!useWeather || delta === null || flatAvg <= 0) return 1;
+    if (Math.abs(delta) < 2) return 1;
+    const b = deltaMap.get(tempDeltaBandOf(delta));
+    if (!b || b.count < 4) return 1;
+    const rawRatio = b.avg / flatAvg;
+    const w = Math.min(1, b.count / 10) * 0.6;
+    return Math.max(0.85, Math.min(1.2, 1 + (rawRatio - 1) * w));
+  };
 
   const days = [];
   for (let i = 1; i <= horizon; i++) {
@@ -415,37 +470,68 @@ export function forecastOutbound(state, target, refDate, forecastMap = {}, horiz
     const dow = weekdayOf(iso);
     const ctx = getHolidayContext(iso);
     const wx = forecastMap[iso] || state.weather?.[iso] || null;
+    const prevIso = addDays(iso, -1);
+    const prevWx = forecastMap[prevIso] || state.weather?.[prevIso] || null;
     const temp = wx ? wx[0] : null;
-    const rain = wx ? wx[3] : null;
+    const tMin = wx ? wx[1] : null;
+    const tMax = wx ? wx[2] : null;
+    const rain = wx ? (wx[3] ?? 0) : null;
     const code = wx ? wx[4] : null;
+    const pop = wx && wx.length >= 6 ? wx[5] : null;
+    const deltaTemp = temp !== null && prevWx ? Math.round((temp - prevWx[0]) * 10) / 10 : null;
+    const isLiveForecast = Boolean(forecastMap[iso]);
 
     const df = dowFactor[dow] ?? 1;
     let tf = 1;
-    if (temp !== null && recentMeanT !== null && analysis.baseline > 0 && corrStrength > 0.2) {
+    if (useWeather && temp !== null && recentMeanT !== null && analysis.baseline > 0 && corrStrength > 0.2) {
       const deltaQty = analysis.slopePerDeg * (temp - recentMeanT) * corrStrength * 0.75;
       tf = Math.max(0.7, Math.min(1.4, 1 + deltaQty / analysis.baseline));
     }
+    const dtf = getDeltaFactor(deltaTemp);
+    const rf = getRainFactor(rain ?? 0, code ?? 0, pop);
     const hf = dow === 6 ? 0 : getHolFactor(ctx);
-    const predicted = dow === 6 ? 0 : Math.max(0, recentBase * df * tf * hf);
+    const basePredicted = dow === 6 ? 0 : Math.max(0, recentBase * df * hf);
+    const weatherFactor = tf * dtf * rf;
+    const predicted = dow === 6 ? 0 : Math.max(0, basePredicted * weatherFactor);
+    const weatherDelta = predicted - basePredicted;
 
     const reasons = [];
     if (dow === 6) reasons.push("토요일 휴무");
     else {
       if (Math.abs(df - 1) >= 0.15) reasons.push(`요일 ×${df.toFixed(2)}`);
-      if (Math.abs(tf - 1) >= 0.04) reasons.push(`기온(${temp}°C) ×${tf.toFixed(2)}`);
+      if (useWeather) {
+        if (Math.abs(tf - 1) >= 0.02) reasons.push(`기온(${temp}°C) ×${tf.toFixed(2)}`);
+        if (Math.abs(dtf - 1) >= 0.02 && deltaTemp !== null) {
+          reasons.push(`전일대비(${deltaTemp > 0 ? "+" : ""}${deltaTemp}°C) ×${dtf.toFixed(2)}`);
+        }
+        if (Math.abs(rf - 1) >= 0.02) {
+          reasons.push(`${weatherLabel(code) || "강수"}(${rain}mm) ×${rf.toFixed(2)}`);
+        }
+      }
       if (ctx.type !== "normal") reasons.push(`${ctx.group} ×${hf.toFixed(2)}`);
+      if (useWeather && !wx) reasons.push("예보 범위 외(추세만)");
     }
 
     days.push({
       date: iso,
       dow,
       temp,
+      tMin,
+      tMax,
       rain,
       code,
+      pop,
+      deltaTemp,
+      isLiveForecast,
       holiday: ctx,
+      basePredicted,
       predicted,
+      weatherDelta,
+      weatherFactor,
       df,
       tf,
+      dtf,
+      rf,
       hf,
       reasons,
     });

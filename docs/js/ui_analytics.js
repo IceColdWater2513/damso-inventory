@@ -17,16 +17,24 @@ import {
   fetchWeatherHistory,
   forecastOutbound,
   weatherIcon,
+  weatherLabel,
 } from "./weather.js";
+
+const FORECAST_TTL_MS = 30 * 60 * 1000; // 30분마다 실시간 일기예보 자동 갱신
 
 const ui = {
   target: "ALL", // "ALL" | "CAT:..." | pid
   yearFilter: "ALL", // "ALL" | "2026" | "2025" | "2024"
   horizon: 14,
   includeAdd: false,
+  useWeather: true,
   forecastMap: {},
   forecastFetchedAt: "",
+  forecastFetchedMs: 0,
+  forecastRegionKey: "",
+  lastFailMs: 0,
   busy: false,
+  lastError: "",
 };
 
 const _charts = [];
@@ -42,7 +50,91 @@ export function setAnalyticsTarget(pid) {
   ui.target = pid || "ALL";
 }
 
-export function renderAnalytics(container, ctx) {
+export async function refreshWeatherData({ includeFullHistory = false, silent = false } = {}, container = null, ctx = null) {
+  if (ui.busy) return;
+  const s = store.state.settings;
+  const lat = s.weatherLat;
+  const lon = s.weatherLon;
+  const regionKey = `${lat},${lon}`;
+  const realToday = todayIso();
+
+  ui.busy = true;
+  ui.lastError = "";
+  if (container && ctx) renderAnalytics(container, ctx, { skipAutoFetch: true });
+
+  try {
+    const monthKeys = Object.keys(store.state.months).sort();
+    const firstYear = monthKeys.length ? monthKeys[0].slice(0, 4) : realToday.slice(0, 4);
+    const histStart = `${firstYear}-01-01`;
+    const histEnd = addDays(realToday, -2);
+
+    const wxKeys = Object.keys(store.state.weather || {}).sort();
+    const latestWx = wxKeys.length ? wxKeys[wxKeys.length - 1] : "";
+    const earliestWx = wxKeys.length ? wxKeys[0] : "";
+    const needsArchive =
+      includeFullHistory ||
+      !wxKeys.length ||
+      earliestWx > `${firstYear}-01-05` ||
+      (latestWx && latestWx < addDays(realToday, -6));
+
+    const archiveFrom = !wxKeys.length || includeFullHistory || earliestWx > `${firstYear}-01-05`
+      ? histStart
+      : addDays(latestWx, 1);
+
+    const [hist, fcData] = await Promise.all([
+      needsArchive && archiveFrom <= histEnd ? fetchWeatherHistory(lat, lon, archiveFrom, histEnd) : Promise.resolve({}),
+      fetchWeatherForecast(lat, lon, 16),
+    ]);
+
+    const merged = { ...(store.state.weather || {}) };
+    const touchedYears = new Set();
+    let addedPast = 0;
+
+    for (const [dk, val] of Object.entries(hist)) {
+      merged[dk] = val;
+      touchedYears.add(dk.slice(0, 4));
+      addedPast++;
+    }
+    for (const [dk, val] of Object.entries(fcData)) {
+      if (dk <= realToday) {
+        const prev = merged[dk];
+        const next5 = val.slice(0, 5);
+        if (!prev || JSON.stringify(prev.slice(0, 5)) !== JSON.stringify(next5)) {
+          merged[dk] = next5;
+          touchedYears.add(dk.slice(0, 4));
+          addedPast++;
+        }
+      }
+    }
+
+    ui.forecastMap = fcData;
+    ui.forecastFetchedAt = new Date().toTimeString().slice(0, 5);
+    ui.forecastFetchedMs = Date.now();
+    ui.forecastRegionKey = regionKey;
+    ui.lastFailMs = 0;
+
+    if (touchedYears.size > 0) {
+      store.state.weather = merged;
+      touchedYears.forEach((y) => store.markWeatherYearDirty(y));
+      await store.saveNow();
+      store.emit("weather");
+    }
+
+    if (!silent && ctx) {
+      const fcDays = Object.keys(fcData).filter((d) => d > realToday).length;
+      ctx.toast(`실시간 예보 ${fcDays}일 갱신 완료${addedPast ? ` (과거 기온 ${addedPast}일 업데이트)` : ""}!`, "ok");
+    }
+  } catch (err) {
+    ui.lastError = err.message || "일기예보 불러오기 실패";
+    ui.lastFailMs = Date.now();
+    if (!silent && ctx) ctx.toast(`기온/예보 불러오기 실패: ${ui.lastError}`, "err");
+  } finally {
+    ui.busy = false;
+    if (container && ctx) renderAnalytics(container, ctx, { skipAutoFetch: true });
+  }
+}
+
+export function renderAnalytics(container, ctx, { skipAutoFetch = false } = {}) {
   destroyCharts();
   const state = store.state;
   if (!state.products.length) {
@@ -52,6 +144,17 @@ export function renderAnalytics(container, ctx) {
 
   const refDate = store.getReferenceDate();
   const s = state.settings;
+  const regionKey = `${s.weatherLat},${s.weatherLon}`;
+  const isForecastStale =
+    !Object.keys(ui.forecastMap).length ||
+    ui.forecastRegionKey !== regionKey ||
+    Date.now() - ui.forecastFetchedMs > FORECAST_TTL_MS;
+
+  const canRetry = Date.now() - ui.lastFailMs > 60 * 1000;
+  if (!skipAutoFetch && !ui.busy && isForecastStale && canRetry) {
+    // Trigger automatic live forecast fetch without blocking initial paint
+    queueMicrotask(() => refreshWeatherData({ includeFullHistory: false, silent: true }, container, ctx));
+  }
   const categories = [...new Set(state.products.map((p) => p.category || "기타"))];
   const wxKeys = Object.keys(state.weather || {}).sort();
   const wxCount = wxKeys.length;
@@ -74,6 +177,7 @@ export function renderAnalytics(container, ctx) {
         };
   const fc = forecastOutbound(state, ui.target, refDate, ui.forecastMap, ui.horizon, {
     includeAdd: ui.includeAdd,
+    useWeather: ui.useWeather,
   });
   const an =
     ui.yearFilter === "ALL"
@@ -103,6 +207,10 @@ export function renderAnalytics(container, ctx) {
     return { ...d, inQ, endStk };
   });
   const totalPred = fc.days.reduce((a, b) => a + b.predicted, 0);
+  const totalBasePred = fc.days.reduce((a, b) => a + b.basePredicted, 0);
+  const totalWxDelta = totalPred - totalBasePred;
+  const totalWxPct = totalBasePred > 0 ? (totalWxDelta / totalBasePred) * 100 : 0;
+  const liveDaysCount = fc.days.filter((d) => d.isLiveForecast).length;
 
   const corrLabel =
     an.corr === null
@@ -116,7 +224,18 @@ export function renderAnalytics(container, ctx) {
       <!-- 기온 데이터 수집 바 -->
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">🌤️ 과거 기온 기록 & 향후 예보 (${escapeHtml(s.weatherRegion || "서울")})</h3>
+          <h3 class="card-title">
+            🌤️ 실시간 일기예보 & 과거 기온 (${escapeHtml(s.weatherRegion || "서울")})
+            ${
+              ui.busy
+                ? `<span class="badge badge-warn">🔄 실시간 예보 갱신 중...</span>`
+                : ui.forecastFetchedAt
+                  ? `<span class="badge badge-ok">● 실시간 자동 반영 (${ui.forecastFetchedAt} 기준 · 30분 주기)</span>`
+                  : ui.lastError
+                    ? `<span class="badge badge-danger">⚠ 갱신 실패</span>`
+                    : `<span class="badge badge-idle">대기 중</span>`
+            }
+          </h3>
           <div class="toolbar">
             <select id="aRegion" class="input-sm">
               ${WEATHER_PRESETS.map(
@@ -125,21 +244,25 @@ export function renderAnalytics(container, ctx) {
               ).join("")}
             </select>
             <button class="btn btn-sm btn-primary" id="aFetchWx" ${ui.busy ? "disabled" : ""}>
-              ${ui.busy ? "수집 중..." : "과거 기온 + 16일 예보 불러오기"}
+              ${ui.busy ? "수집 중..." : "🔄 예보 새로고침"}
+            </button>
+            <button class="btn btn-sm" id="aFetchFullWx" ${ui.busy ? "disabled" : ""} title="2024·2025년 엑셀을 새로 넣었거나 지역을 바꿨을 때 전체 과거 기온을 다시 받습니다">
+              전체 과거 기온 다시 받기
             </button>
           </div>
         </div>
         <div style="font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:14px;">
           <span>저장된 과거 기온: <strong>${wxCount}일</strong> (${wxSpan})</span>
-          <span>예보 캐시: <strong>${Object.keys(ui.forecastMap).length}일</strong>${ui.forecastFetchedAt ? ` (${ui.forecastFetchedAt})` : ""}</span>
-          <span>출처: Open-Meteo (무료 · API 키 불필요 · 기온 수집 시 구글 시트에도 자동 저장)</span>
+          <span>실시간 16일 예보: <strong>${liveDaysCount}일</strong> 반영됨${ui.forecastFetchedAt ? ` (${ui.forecastFetchedAt})` : ""}</span>
+          <span>출처: Open-Meteo (무료 · API 키 불필요 · 탭 진입 시 자동 갱신)</span>
+          ${ui.lastError ? `<span style="color:#dc2626;">오류: ${escapeHtml(ui.lastError)}</span>` : ""}
         </div>
       </div>
 
       ${
-        !wxCount
+        !wxCount && !ui.busy
           ? `<div class="banner banner-info">
-              <div><strong>아직 과거 기온 데이터가 저장되지 않았습니다.</strong> 위 <b>[과거 기온 + 16일 예보 불러오기]</b>를 누르면 2026-01-01부터 오늘까지의 일별 평균·최저·최고기온과 강수량, 그리고 향후 16일 예보를 2초 만에 가져옵니다.</div>
+              <div><strong>아직 과거 기온 데이터가 저장되지 않았습니다.</strong> 위 <b>[전체 과거 기온 다시 받기]</b>를 누르면 일별 평균·최저·최고기온과 강수량, 그리고 향후 16일 실시간 예보를 가져옵니다.</div>
             </div>`
           : ""
       }
@@ -185,6 +308,10 @@ export function renderAnalytics(container, ctx) {
             </select>
           </label>
           <label class="field-inline" style="cursor:pointer;">
+            <input type="checkbox" id="aUseWx" ${ui.useWeather ? "checked" : ""} />
+            실시간 날씨 반영 (기온·급변·비/눈)
+          </label>
+          <label class="field-inline" style="cursor:pointer;">
             <input type="checkbox" id="aIncAdd" ${ui.includeAdd ? "checked" : ""} />
             추가열 포함
           </label>
@@ -201,6 +328,11 @@ export function renderAnalytics(container, ctx) {
             🔮 향후 ${ui.horizon}일 예상 출고량 ${singleProd ? `— ${escapeHtml(singleProd.name)}` : ""}
             <span class="badge badge-blue">예상 합계 ${fmtDec(totalPred, 0)}</span>
             ${
+              ui.useWeather && liveDaysCount > 0 && Math.abs(totalWxPct) >= 0.3
+                ? `<span class="badge ${totalWxDelta >= 0 ? "badge-warn" : "badge-idle"}">날씨 영향 ${totalWxDelta >= 0 ? "+" : ""}${fmtDec(totalWxDelta, 0)} (${totalWxPct >= 0 ? "+" : ""}${fmtDec(totalWxPct, 1)}%)</span>`
+                : ""
+            }
+            ${
               isSingle
                 ? stockoutDate
                   ? `<span class="badge badge-danger">⚠ 예상 소진일: ${stockoutDate} (${weekdayKo(stockoutDate)})</span>`
@@ -208,7 +340,7 @@ export function renderAnalytics(container, ctx) {
                 : ""
             }
           </h3>
-          <span style="font-size:11.5px;color:var(--muted);">최근 평상일 기준(${fmtDec(fc.recentBase, 1)}) × 요일계수 × 기온예보 탄력성 × 공휴일/명절계수</span>
+          <span style="font-size:11.5px;color:var(--muted);">최근 평상일 기준(${fmtDec(fc.recentBase, 1)}) × 요일 × 공휴일/명절${ui.useWeather ? " × 실시간 날씨(기온·전일급변·강수)" : " (날씨 미반영)"}</span>
         </div>
         <div class="chart-box" style="margin-bottom:12px;">
           <canvas id="chForecast"></canvas>
@@ -219,7 +351,8 @@ export function renderAnalytics(container, ctx) {
               <tr>
                 <th>날짜 (D+0)</th>
                 <th>일정/명절</th>
-                <th class="center">예보 기온</th>
+                <th class="center">실시간 일기예보</th>
+                <th class="num">날씨 영향</th>
                 <th class="num">예상 출고</th>
                 ${isSingle ? `<th class="num">입고예정</th><th class="num">예상 잔고</th>` : ""}
                 <th>적용 근거 (배율)</th>
@@ -227,11 +360,24 @@ export function renderAnalytics(container, ctx) {
             </thead>
             <tbody>
               ${simRows
-                .map(
-                  (r) => `<tr class="${r.endStk !== null && r.endStk <= 0 ? "row-danger" : r.holiday.type !== "normal" ? "row-warn" : ""}">
+                .map((r) => {
+                  const wxPct = r.basePredicted > 0 ? (r.weatherDelta / r.basePredicted) * 100 : 0;
+                  const wxImpactHtml =
+                    !ui.useWeather || r.dow === 6 || r.temp === null || Math.abs(wxPct) < 0.5
+                      ? `<span style="color:#cbd5e1;">-</span>`
+                      : `<span class="${r.weatherDelta > 0 ? "pct-up" : "pct-down"}">${r.weatherDelta > 0 ? "+" : ""}${fmtDec(r.weatherDelta, 1)} (${wxPct > 0 ? "+" : ""}${fmtDec(wxPct, 0)}%)</span>`;
+                  const popStr = r.pop !== null && r.pop >= 20 ? ` ${r.pop}%` : "";
+                  const rainStr = r.rain >= 0.5 ? ` ${fmtDec(r.rain, 1)}mm` : "";
+                  const rangeStr = r.tMin !== null && r.tMax !== null ? ` <span style="font-size:10.5px;color:var(--muted);">(${Math.round(r.tMin)}°/${Math.round(r.tMax)}°)</span>` : "";
+                  const wxCell =
+                    r.temp !== null
+                      ? `${weatherIcon(r.code, r.temp)} <span style="font-size:11.5px;">${weatherLabel(r.code)}</span> <strong>${fmtDec(r.temp, 1)}°C</strong>${rangeStr}${popStr || rainStr ? `<span style="color:#0284c7;font-size:11px;">${popStr}${rainStr}</span>` : ""}`
+                      : `<span style="color:#cbd5e1;font-size:11px;">${ui.busy ? "조회 중..." : "예보 범위 외"}</span>`;
+                  return `<tr class="${r.endStk !== null && r.endStk <= 0 ? "row-danger" : r.holiday.type !== "normal" ? "row-warn" : ""}">
                     <td><strong>${r.date}</strong> (${weekdayKo(r.date)})</td>
                     <td>${r.holiday.detail ? `<span class="badge badge-warn">${escapeHtml(r.holiday.detail)}</span>` : `<span style="color:#94a3b8;">평상일</span>`}</td>
-                    <td class="center">${r.temp !== null ? `${weatherIcon(r.code, r.temp)} ${fmtDec(r.temp, 1)}°C${r.rain >= 1 ? ` <span style="color:#0284c7;font-size:11px;">${r.rain}mm</span>` : ""}` : `<span style="color:#cbd5e1;">-</span>`}</td>
+                    <td class="center">${wxCell}</td>
+                    <td class="num">${wxImpactHtml}</td>
                     <td class="num"><strong>${fmtDec(r.predicted, 1)}</strong></td>
                     ${
                       isSingle
@@ -240,8 +386,8 @@ export function renderAnalytics(container, ctx) {
                         : ""
                     }
                     <td style="font-size:11.5px;color:var(--muted);">${r.reasons.length ? escapeHtml(r.reasons.join(" · ")) : "기본 추세"}</td>
-                  </tr>`
-                )
+                  </tr>`;
+                })
                 .join("")}
             </tbody>
           </table>
@@ -294,58 +440,35 @@ export function renderAnalytics(container, ctx) {
   // Bind controls
   container.querySelector("#aRegion").addEventListener("change", (e) => {
     const [lat, lon, label] = e.target.value.split(",");
+    ui.lastFailMs = 0;
+    ui.forecastFetchedMs = 0;
     store.updateSettings({ weatherLat: Number(lat), weatherLon: Number(lon), weatherRegion: label });
   });
   container.querySelector("#aTarget").addEventListener("change", (e) => {
     ui.target = e.target.value;
-    renderAnalytics(container, ctx);
+    renderAnalytics(container, ctx, { skipAutoFetch: true });
   });
   container.querySelector("#aYear")?.addEventListener("change", (e) => {
     ui.yearFilter = e.target.value;
-    renderAnalytics(container, ctx);
+    renderAnalytics(container, ctx, { skipAutoFetch: true });
   });
   container.querySelector("#aHorizon").addEventListener("change", (e) => {
     ui.horizon = Number(e.target.value);
-    renderAnalytics(container, ctx);
+    renderAnalytics(container, ctx, { skipAutoFetch: true });
+  });
+  container.querySelector("#aUseWx")?.addEventListener("change", (e) => {
+    ui.useWeather = e.target.checked;
+    renderAnalytics(container, ctx, { skipAutoFetch: true });
   });
   container.querySelector("#aIncAdd").addEventListener("change", (e) => {
     ui.includeAdd = e.target.checked;
-    renderAnalytics(container, ctx);
+    renderAnalytics(container, ctx, { skipAutoFetch: true });
   });
-  container.querySelector("#aFetchWx").addEventListener("click", async () => {
-    ui.busy = true;
-    renderAnalytics(container, ctx);
-    try {
-      const { weatherLat: lat, weatherLon: lon } = store.state.settings;
-      const monthKeys = Object.keys(store.state.months).sort();
-      const firstYear = monthKeys.length ? monthKeys[0].slice(0, 4) : refDate.slice(0, 4);
-      const histStart = `${firstYear}-01-01`;
-      // Open-Meteo archive stops ~2 days before real today; fill gap from forecast past_days=7
-      const realToday = todayIso();
-      const histEnd = addDays(realToday, -2);
-      const [hist, fcData] = await Promise.all([
-        histStart <= histEnd ? fetchWeatherHistory(lat, lon, histStart, histEnd) : Promise.resolve({}),
-        fetchWeatherForecast(lat, lon, 16),
-      ]);
-      const merged = { ...store.state.weather, ...hist };
-      for (const [dk, val] of Object.entries(fcData)) {
-        if (dk <= realToday) merged[dk] = val;
-      }
-      store.state.weather = merged;
-      const yrs = new Set(Object.keys(merged).map((d) => d.slice(0, 4)));
-      yrs.forEach((y) => store.markWeatherYearDirty(y));
-      await store.saveNow();
-      store.emit("weather");
-
-      ui.forecastMap = fcData;
-      ui.forecastFetchedAt = new Date().toTimeString().slice(0, 5);
-      ctx.toast(`기온 ${Object.keys(merged).length}일 + 예보 ${Object.keys(fcData).length}일 저장 완료!`, "ok");
-    } catch (err) {
-      ctx.toast(`기온 불러오기 실패: ${err.message}`, "err");
-    } finally {
-      ui.busy = false;
-      renderAnalytics(container, ctx);
-    }
+  container.querySelector("#aFetchWx").addEventListener("click", () => {
+    refreshWeatherData({ includeFullHistory: false, silent: false }, container, ctx);
+  });
+  container.querySelector("#aFetchFullWx")?.addEventListener("click", () => {
+    refreshWeatherData({ includeFullHistory: true, silent: false }, container, ctx);
   });
 
   // Render charts
