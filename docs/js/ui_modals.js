@@ -1185,9 +1185,12 @@ export function openSettingsModal(ctx, initialTab = "cloud") {
         </div>
         <hr style="border:none;border-top:1px solid var(--border-soft);margin:14px 0;" />
         <div class="form-row">
-          <label>로컬 데이터 초기화 (위험)</label>
-          <button class="btn btn-danger btn-sm" id="stReset" style="width:fit-content;">이 기기의 로컬 데이터 비우기</button>
-          <span class="form-hint">구글 시트 데이터는 지워지지 않습니다. 이 기기 브라우저 캐시만 초기화합니다.</span>
+          <label>이 기기 잠금 / 로그아웃</label>
+          <div class="toolbar">
+            <button class="btn btn-sm" id="stLogout">🔒 로그아웃 (비밀번호 화면으로)</button>
+            <button class="btn btn-danger btn-sm" id="stReset">로컬 캐시만 비우기</button>
+          </div>
+          <span class="form-hint">구글 시트 데이터는 안전하게 유지되며, 이 기기에 저장된 비밀번호와 캐시만 지웁니다.</span>
         </div>
       `;
     }
@@ -1289,6 +1292,11 @@ export function openSettingsModal(ctx, initialTab = "cloud") {
         store.updateSettings({ referenceDate: "auto" }, { markDirty: false });
         ctx.toast("기준일을 오늘(자동)으로 복원했습니다.", "ok");
         render();
+      });
+      b.querySelector("#stLogout")?.addEventListener("click", () => {
+        if (!confirm("이 기기에서 로그아웃하고 비밀번호 잠금 화면으로 이동할까요?")) return;
+        closeModal();
+        ctx.logoutAndLock();
       });
       b.querySelector("#stReset")?.addEventListener("click", () => {
         if (!confirm("정말 이 기기의 로컬 데이터를 모두 비울까요?")) return;

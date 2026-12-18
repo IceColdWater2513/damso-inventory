@@ -1,9 +1,9 @@
 /** 담소 전산재고 PWA 메인 진입점 */
 
-import { weekdayKo } from "./config.js";
+import { DEFAULT_GAS_URL, weekdayKo } from "./config.js";
 import { store } from "./store.js";
 import { checkBridgeHealth, fetchLocalSeed } from "./epos.js";
-import { isSyncConfigured, pullAllFromCloud, scheduleAutoSync } from "./sync.js";
+import { isSyncConfigured, pingCloud, pullAllFromCloud, scheduleAutoSync } from "./sync.js";
 import { renderDashboard } from "./ui_dashboard.js";
 import { renderLedger } from "./ui_ledger.js";
 import { renderAnalytics, setAnalyticsTarget } from "./ui_analytics.js";
@@ -230,8 +230,12 @@ async function bootstrap() {
 
   // Load state from IndexedDB
   await store.init();
+  // Ensure default Apps Script URL is always set unless user explicitly changed it
+  if (!store.state.settings.gasUrl && DEFAULT_GAS_URL) {
+    store.state.settings.gasUrl = DEFAULT_GAS_URL;
+  }
 
-  // Check local bridge (non-blocking; also enables 1-click seed button on localhost)
+  // Check local bridge (non-blocking)
   const health = await checkBridgeHealth(1500);
   ctx.bridgeHealth = health;
   updateBridgeIndicator(health);
@@ -248,17 +252,26 @@ async function bootstrap() {
     }
   });
 
-  renderCurrentView();
+  // Setup password-only login gate when not yet authenticated on this device
+  setupLoginGate();
 
-  // Background pull from cloud on startup if configured and no unsaved local edits
-  if (isSyncConfigured()) {
+  if (!isSyncConfigured()) {
+    showLoginGate();
+  } else {
+    renderCurrentView();
     const sm = store.state.syncMeta;
     const hasDirty = sm.dirtyMeta || sm.dirtyMonths.length || sm.dirtyWeatherYears.length;
     if (!hasDirty) {
       updateSyncIndicator("syncing");
       pullAllFromCloud()
         .then(() => updateSyncIndicator("synced"))
-        .catch(() => updateSyncIndicator("error"));
+        .catch((err) => {
+          updateSyncIndicator("error");
+          if (String(err?.message || "").includes("비밀번호")) {
+            store.updateSettings({ gasSecret: "" }, { markDirty: false });
+            showLoginGate("비밀번호가 변경되었습니다. 새 비밀번호를 입력해 주세요.");
+          }
+        });
     } else {
       scheduleAutoSync(updateSyncIndicator);
     }
@@ -274,6 +287,76 @@ async function bootstrap() {
     }
   });
 }
+
+function showLoginGate(message = "") {
+  const gate = document.getElementById("loginGate");
+  const inp = document.getElementById("loginPassword");
+  const errEl = document.getElementById("loginError");
+  if (!gate) return;
+  if (message && errEl) {
+    errEl.textContent = message;
+    errEl.classList.remove("hidden");
+  } else if (errEl) {
+    errEl.classList.add("hidden");
+  }
+  gate.classList.remove("hidden");
+  setTimeout(() => inp?.focus(), 60);
+}
+
+function setupLoginGate() {
+  const form = document.getElementById("loginForm");
+  const inp = document.getElementById("loginPassword");
+  const btn = document.getElementById("loginSubmit");
+  const errEl = document.getElementById("loginError");
+  const toggleBtn = document.getElementById("loginTogglePw");
+  const gate = document.getElementById("loginGate");
+  if (!form || !inp || !btn) return;
+
+  toggleBtn?.addEventListener("click", () => {
+    inp.type = inp.type === "password" ? "text" : "password";
+    inp.focus();
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pw = inp.value.trim();
+    if (!pw) return;
+    errEl?.classList.add("hidden");
+    btn.disabled = true;
+    btn.textContent = "비밀번호 확인 · 데이터 불러오는 중...";
+    const gasUrl = store.state.settings.gasUrl || DEFAULT_GAS_URL;
+    try {
+      await pingCloud({ gasUrl, gasSecret: pw });
+      store.updateSettings({ gasUrl, gasSecret: pw }, { markDirty: false });
+      updateSyncIndicator("syncing");
+      const res = await pullAllFromCloud();
+      updateSyncIndicator("synced");
+      gate.classList.add("hidden");
+      inp.value = "";
+      renderCurrentView();
+      toast(
+        res.empty ? "로그인 완료!" : `로그인 완료! (${res.months}개월 전산재고 불러옴)`,
+        "ok"
+      );
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message || "로그인에 실패했습니다.";
+        errEl.classList.remove("hidden");
+      }
+      inp.select();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "로그인 · 데이터 불러오기";
+    }
+  });
+}
+
+ctx.logoutAndLock = async () => {
+  store.updateSettings({ gasSecret: "" }, { markDirty: false });
+  store.replaceAllData({ products: [], months: {}, weather: {} }, { markAllDirty: false, logSummary: "", targetBookId: "main" });
+  updateSyncIndicator("off");
+  showLoginGate();
+};
 
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", bootstrap);

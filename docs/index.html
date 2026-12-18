@@ -97,6 +97,29 @@
       </div>
     </div>
 
+    <!-- 최초 접속 비밀번호 로그인 게이트 -->
+    <div id="loginGate" class="login-gate hidden" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+      <form id="loginForm" class="login-card" autocomplete="off">
+        <img src="./icons/icon-192.png" alt="" class="login-logo" />
+        <h2 id="loginTitle">담소 전산재고</h2>
+        <p class="login-sub">비밀번호를 입력하면 저장된 전산재고를 자동으로 불러옵니다.</p>
+        <div class="login-input-wrap">
+          <input
+            type="password"
+            id="loginPassword"
+            class="login-input"
+            placeholder="비밀번호 입력"
+            autocomplete="current-password"
+            required
+          />
+          <button type="button" id="loginTogglePw" class="login-eye" title="비밀번호 보기/숨기기">👁</button>
+        </div>
+        <div id="loginError" class="login-error hidden"></div>
+        <button type="submit" id="loginSubmit" class="btn btn-primary login-btn">로그인 · 데이터 불러오기</button>
+        <p class="login-foot">한 번 로그인하면 이 기기에서는 다음부터 자동으로 열립니다.</p>
+      </form>
+    </div>
+
     <!-- 토스트 알림 -->
     <div id="toastStack" class="toast-stack" aria-live="polite"></div>
   </body>

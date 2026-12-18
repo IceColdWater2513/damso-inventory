@@ -1,7 +1,14 @@
 /** 앱 전역 상수, 날짜 유틸, 한국 공휴일(2025~2028), 기본 설정 */
 
-export const APP_VERSION = "1.0.0";
+export const APP_VERSION = "1.2.0";
 export const WEEKDAYS_KO = ["일", "월", "화", "수", "목", "금", "토"];
+
+/**
+ * 기본 구글 시트(Apps Script) 웹 앱 엔드포인트.
+ * 비밀번호 없이는 UNAUTHORIZED만 반환하므로 공개 코드에 URL만 기본값으로 포함해도 안전합니다.
+ */
+export const DEFAULT_GAS_URL =
+  "https://script.google.com/macros/s/AKfycbzWJMaBqUvwZxEIJAp1tP7YLRNDLI80ySKDlQGbbk2huIJqes4NpDMrUg01hz85BHRlaA/exec";
 
 export const DEFAULT_SETTINGS = {
   referenceDate: "auto", // "auto" = 오늘(로컬), 또는 "YYYY-MM-DD"
@@ -18,7 +25,7 @@ export const DEFAULT_SETTINGS = {
   bridgeUrl: "http://127.0.0.1:8788",
   eposQtyField: "SEND_QTY", // "SEND_QTY" | "REAL_QTY"
   showInactive: false,
-  gasUrl: "",
+  gasUrl: DEFAULT_GAS_URL,
   gasSecret: "",
   autoSync: true,
 };
