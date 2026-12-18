@@ -340,7 +340,7 @@ export function renderAnalytics(container, ctx, { skipAutoFetch = false } = {}) 
                 : ""
             }
           </h3>
-          <span style="font-size:11.5px;color:var(--muted);">최근 평상일 기준(${fmtDec(fc.recentBase, 1)}) × 요일 × 공휴일/명절${ui.useWeather ? " × 실시간 날씨(기온·전일급변·강수)" : " (날씨 미반영)"}</span>
+          <span style="font-size:11.5px;color:var(--muted);">최근 평상일 기준(${fmtDec(fc.recentBase, 1)}) × 공휴일(주말포함 연속휴일수·월별보정) / 요일${ui.useWeather ? " × 실시간 날씨(기온·전일급변·강수)" : " (날씨 미반영)"}</span>
         </div>
         <div class="chart-box" style="margin-bottom:12px;">
           <canvas id="chForecast"></canvas>
@@ -426,10 +426,28 @@ export function renderAnalytics(container, ctx, { skipAutoFetch = false } = {}) 
         </div>
       </div>
 
+      <!-- 공휴일 정밀 분석: 연속 휴일 수별 & 월별 공휴일 -->
+      <div class="chart-grid">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">🗓️ 연속 휴일 수별 공휴일 증감 (주말 포함 · 설/추석 제외)</h3>
+          </div>
+          <div class="chart-box"><canvas id="chHolStreak"></canvas></div>
+          ${renderHolidayMatrixTable(an.holidayByStreak)}
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">📆 몇 월 공휴일별 증감 (설/추석 제외 · 근접 평상일 대비)</h3>
+          </div>
+          <div class="chart-box"><canvas id="chHolMonth"></canvas></div>
+          ${renderHolidayMatrixTable(an.holidayByMonth)}
+        </div>
+      </div>
+
       <!-- 공휴일 · 명절종류별 증감 -->
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">🎏 공휴일 · 명절 종류별 출고량 증감 (설날 vs 추석 vs 일반공휴일, D-3~D+2)</h3>
+          <h3 class="card-title">🎏 명절(설날 vs 추석) · 연속휴일별 상세 패턴 (근접 평상일 중앙값 대비)</h3>
         </div>
         <div class="chart-box-lg"><canvas id="chHoliday"></canvas></div>
         ${renderPctTable(an.byHoliday)}
@@ -475,6 +493,40 @@ export function renderAnalytics(container, ctx, { skipAutoFetch = false } = {}) 
   if (window.Chart) {
     renderAllCharts(container, an, simRows, isSingle);
   }
+}
+
+function renderHolidayMatrixTable(rows) {
+  if (!rows || !rows.length) {
+    return `<div style="font-size:12px;color:var(--muted);padding:8px 0;">공휴일 표본 부족</div>`;
+  }
+  const cols = ["D-2", "D-1", "당일", "연휴중(일)", "D+1"];
+  const cell = (v) => {
+    if (!v) return `<td class="num" style="color:#cbd5e1;">-</td>`;
+    const cls = v.pct > 3 ? "pct-up" : v.pct < -3 ? "pct-down" : "pct-flat";
+    return `<td class="num ${cls}" title="표본 ${v.count}일 (×${v.ratio.toFixed(2)})">${v.pct >= 0 ? "+" : ""}${fmtDec(v.pct, 0)}%<span style="font-size:10px;color:var(--muted);font-weight:400;">(${v.count})</span></td>`;
+  };
+  return `
+    <div class="table-wrap" style="margin-top:8px;">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>구분</th>
+            ${cols.map((c) => `<th class="num">${c}</th>`).join("")}
+          </tr>
+        </thead>
+        <tbody>
+          ${rows
+            .map(
+              (r) => `<tr>
+                <td><strong>${escapeHtml(r.label)}</strong></td>
+                ${cols.map((c) => cell(r.phases?.[c])).join("")}
+              </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 function renderPctTable(groups) {
@@ -554,6 +606,52 @@ function renderAllCharts(container, an, simRows, isSingle) {
   makeBar("chDelta", an.byDelta);
   makeBar("chDow", an.byDow);
   makeBar("chHoliday", an.byHoliday, true);
+
+  const makeGroupedHol = (id, rows) => {
+    const el = container.querySelector("#" + id);
+    if (!el || !rows || !rows.length) return;
+    const series = [
+      { key: "D-1", label: "직전일 (D-1)", color: "rgba(220,38,38,0.82)" },
+      { key: "당일", label: "공휴일 당일", color: "rgba(2,132,199,0.78)" },
+      { key: "D+1", label: "직후일 (D+1)", color: "rgba(245,158,11,0.80)" },
+    ];
+    _charts.push(
+      new Chart(el, {
+        type: "bar",
+        data: {
+          labels: rows.map((r) => r.label),
+          datasets: series.map((s) => ({
+            label: s.label,
+            data: rows.map((r) => (r.phases?.[s.key] ? Number(r.phases[s.key].pct.toFixed(1)) : null)),
+            backgroundColor: s.color,
+            borderRadius: 4,
+          })),
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            tooltip: {
+              callbacks: {
+                label: (c) => {
+                  const r = rows[c.dataIndex];
+                  const st = r.phases?.[series[c.datasetIndex].key];
+                  if (!st) return " 표본 없음";
+                  return ` ${series[c.datasetIndex].label}: ${st.pct >= 0 ? "+" : ""}${st.pct.toFixed(1)}% (×${st.ratio.toFixed(2)}, ${st.count}일)`;
+                },
+              },
+            },
+          },
+          scales: {
+            x: { ticks: { font: { size: 11 } } },
+            y: { ticks: { font: { size: 11 }, callback: (v) => `${v > 0 ? "+" : ""}${v}%` } },
+          },
+        },
+      })
+    );
+  };
+  makeGroupedHol("chHolStreak", an.holidayByStreak);
+  makeGroupedHol("chHolMonth", an.holidayByMonth);
 
   // Forecast chart
   const elFc = container.querySelector("#chForecast");
