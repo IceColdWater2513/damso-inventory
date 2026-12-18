@@ -282,7 +282,7 @@ export function renderDashboard(container, ctx) {
                 <th class="num" title="${startDate} ~ ${endDate} 기준 주평균 (달력 일평균 × 7)">주평균 ⓘ</th>
                 <th class="num" title="${startDate} ~ ${endDate} 기준 월평균 (달력 일평균 × 30.4)">월평균 ⓘ</th>
                 <th class="num" data-sort="trend" title="최근(${startDate} ~ ${endDate}) vs 전기(${prevStart} ~ ${prevEnd})">전기 대비 ⓘ</th>
-                <th class="num" data-sort="daysLeft">보유일수 (기준)</th>
+                <th class="num" data-sort="daysLeft" title="보유일수(기준) = 기준일 재고 ÷ ${s.avgMode === "active" ? "출고일 평균" : "일평균"} (${startDate} ~ ${endDate})&#10;(예정포함) = (기준일 재고 + 기준일 이후 입고예정 합계) ÷ ${s.avgMode === "active" ? "출고일 평균" : "일평균"}">보유일수 (기준) ⓘ</th>
                 <th class="num" data-sort="order" title="품목별 [발주공식]: 기준평균 · 입고일(리드타임/요일) · 입고일 목표일치 · 발주단위 반올림/올림">추천 발주 ⓘ</th>
                 <th class="center">임계(위험/주의)</th>
               </tr>
@@ -484,6 +484,21 @@ function renderProductRow(p, m, sn, avgMode = "calendar") {
   const tipWeekly = `${m.startDate} ~ ${m.endDate} 기준 주평균 (달력 일평균 ${fmtDec(m.calDailyAvg, 2)} × 7)`;
   const tipMonthly = `${m.startDate} ~ ${m.endDate} 기준 월평균 (달력 일평균 ${fmtDec(m.calDailyAvg, 2)} × 30.4)`;
   const tipTrend = `최근(${m.startDate} ~ ${m.endDate}, 일 ${fmtDec(m.calDailyAvg, 1)}) vs 전기(${m.prevStart} ~ ${m.prevEnd}, 일 ${fmtDec(m.prevDaily, 1)})`;
+  const rateForDays = avgMode === "active" ? m.dailyAvg : m.calDailyAvg;
+  const rateLabel = avgMode === "active" ? "출고일 평균" : "일평균";
+  let tipDaysLeft = "";
+  if (!p.active) {
+    tipDaysLeft = "추적 중단 품목";
+  } else if (rateForDays <= 0.001) {
+    tipDaysLeft = `${m.startDate} ~ ${m.endDate} 출고 없음 (기준일 재고 ${fmtNum(sn.asOfStock)})`;
+  } else {
+    const baseLine = `보유일수(기준) = 기준일 재고(${fmtNum(sn.asOfStock)}) ÷ ${rateLabel}(${fmtDec(rateForDays, 2)}) = ${fmtDec(dl, 1)}일`;
+    const futLine =
+      sn.futureIn > 0
+        ? `\n예정포함 = (기준일 재고 ${fmtNum(sn.asOfStock)} + 입고예정 ${fmtNum(sn.futureIn)} = ${fmtNum(sn.projectedWithFuture)}) ÷ ${fmtDec(rateForDays, 2)} = ${fmtDec(dlF, 1)}일`
+        : "";
+    tipDaysLeft = `${baseLine}${futLine}\n(평균 기간: ${m.startDate} ~ ${m.endDate})`;
+  }
   const ri = m.reorderInfo;
   const tipOrder = ri?.formulaText || "";
   const arrTag =
@@ -506,7 +521,7 @@ function renderProductRow(p, m, sn, avgMode = "calendar") {
       <td class="num" title="${escapeHtml(tipWeekly)}">${fmtDec(m.weeklyAvg, 0)}</td>
       <td class="num" title="${escapeHtml(tipMonthly)}">${fmtDec(m.monthlyAvg, 0)}</td>
       <td class="num" title="${escapeHtml(tipTrend)}">${trendHtml}</td>
-      <td class="num">
+      <td class="num" title="${escapeHtml(tipDaysLeft)}">
         ${p.active && m.status !== "idle" ? `<span class="days-bar"><i style="width:${barPct}%;background:${barColor};"></i></span>` : ""}
         <strong>${dlStr}</strong>
         ${dlSub}
