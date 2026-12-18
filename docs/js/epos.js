@@ -24,6 +24,25 @@ export async function checkBridgeHealth(timeoutMs = 2500) {
   }
 }
 
+/** damso-inv:// 커스텀 프로토콜로 PC 로컬 브리지 실행 (현재 페이지 유지) */
+export function launchBridgeProtocol() {
+  const a = document.createElement("a");
+  a.href = "damso-inv://start";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => a.remove(), 500);
+}
+
+/** 실행 중인 PC 로컬 브리지 종료 요청 */
+export async function shutdownBridge() {
+  const resp = await fetch(`${baseUrl()}/api/shutdown`, {
+    method: "POST",
+    targetAddressSpace: "loopback",
+  });
+  return await resp.json().catch(() => ({ ok: true }));
+}
+
 export async function fetchLocalSeed() {
   const resp = await fetch(`${baseUrl()}/api/local-seed`);
   if (!resp.ok) {

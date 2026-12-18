@@ -23,8 +23,10 @@ import {
   checkBridgeHealth,
   fetchEposCatalog,
   getEposJob,
+  launchBridgeProtocol,
   mapEposDayRows,
   queryEposDay,
+  shutdownBridge,
   startEposRangeJob,
   suggestEposMatches,
 } from "./epos.js";
@@ -473,6 +475,8 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
   let health = ctx.bridgeHealth || { ok: false };
   let activeJob = null;
   let pollTimer = null;
+  let launchTimer = null;
+  let launching = false;
   let results = null; // [{ invDate, sendDate, rows }]
   let catalog = null;
   let suggestions = {};
@@ -483,6 +487,11 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
+    }
+    if (launchTimer) {
+      clearInterval(launchTimer);
+      launchTimer = null;
+      launching = false;
     }
   };
 
@@ -496,17 +505,25 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
       body = `
         <div class="banner ${isOk ? "banner-ok" : "banner-warn"}">
           <div>
-            <strong>PC 로컬 브리지:</strong> ${health?.ok ? "실행 중" : "미연결"} ·
-            <strong>익스트림포스:</strong> ${escapeHtml(health?.epos?.message || "브리지_실행.bat 또는 EXE를 실행하세요.")}
+            <strong>PC 로컬 브리지:</strong> ${health?.ok ? "실행 중" : launching ? "실행 대기 중..." : "미연결"} ·
+            <strong>익스트림포스:</strong> ${escapeHtml(health?.epos?.message || "오른쪽 [PC 브리지 켜기] 버튼을 눌러주세요.")}
           </div>
-          <button class="btn btn-sm" id="epRecheck">다시 확인</button>
+          <div class="toolbar" style="gap:6px;">
+            ${
+              !health?.ok
+                ? `<button class="btn btn-sm btn-amber" id="epLaunch" ${launching ? "disabled" : ""}>${launching ? "실행 중..." : "▶ PC 브리지 켜기"}</button>`
+                : `<button class="btn btn-xs" id="epShutdown" title="백그라운드에서 실행 중인 PC 브리지를 종료합니다">브리지 끄기</button>`
+            }
+            <button class="btn btn-sm" id="epRecheck">다시 확인</button>
+          </div>
         </div>
 
         ${
           !health?.ok
-            ? `<div style="font-size:12.5px;color:var(--muted);margin-bottom:12px;line-height:1.5;">
-                PC에서 <code>bridge/브리지_실행.bat</code> (또는 빌드된 <code>담소_전산재고_브리지.exe</code>)을 실행하고,<br/>
-                Microsoft Edge(IE 모드)에서 익스트림포스에 로그인해 두세요. (모바일에서는 브라우저 보안상 지원되지 않습니다.)
+            ? `<div style="font-size:12.5px;color:var(--muted);margin-bottom:12px;line-height:1.55;">
+                • <b>[▶ PC 브리지 켜기]</b> 클릭 시 브라우저 상단에 확인 팝업이 뜨면 <b>[열기]</b>를 눌러주세요. (<code>항상 허용</code> 체크 시 다음부터 바로 실행)<br/>
+                • 새 PC에서는 최초 1회만 <code>bridge/웹버튼_연동등록.bat</code>을 실행해 주세요. (수동 실행: <code>bridge/브리지_실행.bat</code>)<br/>
+                • Edge(IE 모드)에서 익스트림포스에 로그인되어 있어야 합니다. (모바일 미지원)
               </div>`
             : ""
         }
@@ -649,6 +666,53 @@ export function openEposModal(ctx, defaultStart = null, defaultEnd = null) {
     );
 
     if (tab === "sync") {
+      b.querySelector("#epLaunch")?.addEventListener("click", () => {
+        launching = true;
+        let tries = 0;
+        const maxTries = 15;
+        statusMsg = `PC 브리지를 실행하는 중... (1/${maxTries}초) — 브라우저 팝업이 뜨면 [열기]를 눌러주세요.`;
+        launchBridgeProtocol();
+        render();
+        if (launchTimer) clearInterval(launchTimer);
+        launchTimer = setInterval(async () => {
+          tries += 1;
+          const h = await checkBridgeHealth(1000);
+          if (h?.ok) {
+            clearInterval(launchTimer);
+            launchTimer = null;
+            launching = false;
+            health = h;
+            ctx.bridgeHealth = h;
+            ctx.updateBridgeIndicator(h);
+            statusMsg = h.epos?.connected ? "PC 브리지와 익스트림포스가 연결되었습니다!" : "PC 브리지가 켜졌습니다. Edge 익스트림포스 창을 확인해 주세요.";
+            ctx.toast("PC 브리지가 실행되었습니다!", "ok");
+            render();
+            return;
+          }
+          if (tries >= maxTries) {
+            clearInterval(launchTimer);
+            launchTimer = null;
+            launching = false;
+            statusMsg = "자동 연결 시간이 초과되었습니다. 팝업을 닫으셨거나 bridge/웹버튼_연동등록.bat 을 아직 실행하지 않으셨다면 확인 후 다시 눌러주세요.";
+            ctx.toast("브리지 실행이 감지되지 않았습니다.", "warn");
+            render();
+            return;
+          }
+          statusMsg = `PC 브리지를 실행하는 중... (${tries}/${maxTries}초) — 브라우저 팝업이 뜨면 [열기]를 눌러주세요.`;
+          render();
+        }, 1100);
+      });
+      b.querySelector("#epShutdown")?.addEventListener("click", async () => {
+        try {
+          await shutdownBridge();
+        } catch {}
+        health = { ok: false };
+        ctx.bridgeHealth = health;
+        ctx.updateBridgeIndicator(health);
+        statusMsg = "PC 브리지를 종료했습니다.";
+        ctx.toast("PC 브리지를 종료했습니다.");
+        render();
+      });
       b.querySelector("#epRecheck").addEventListener("click", async () => {
         health = await checkBridgeHealth();
         ctx.bridgeHealth = health;

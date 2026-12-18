@@ -8,6 +8,9 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
+import time
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -122,6 +125,15 @@ def create_app(service: SndGoodsService | None = None) -> FastAPI:
             return {"ok": True, **svc.fetch_catalog(req.days)}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/shutdown")
+    def shutdown() -> dict[str, Any]:
+        """웹 UI 또는 브리지_종료.bat 에서 백그라운드 브리지를 안전하게 종료."""
+        def _bye() -> None:
+            time.sleep(0.25)
+            os._exit(0)
+        threading.Thread(target=_bye, daemon=True).start()
+        return {"ok": True, "message": "브리지를 종료합니다."}
 
     @app.get("/api/local-seed")
     def local_seed() -> Response:

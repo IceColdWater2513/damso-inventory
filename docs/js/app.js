@@ -96,7 +96,7 @@ function updateBridgeIndicator(health) {
     if (btn) btn.title = "브리지 실행 중 (Edge 익스트림포스 창 미감지)";
   } else {
     dot.className = "dot dot-off";
-    if (btn) btn.title = "PC 로컬 브리지 미실행 (bridge/브리지_실행.bat)";
+    if (btn) btn.title = "PC 로컬 브리지 미실행 — 클릭해서 [PC 브리지 켜기]";
   }
 }
 
