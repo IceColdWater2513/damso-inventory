@@ -120,6 +120,15 @@ function _joinChunks(row, startIdx) {
   return s;
 }
 
+function _normalizeMonthKey(sheetName, raw) {
+  let s = String(raw || "").trim();
+  // 구글 시트가 일반 서식 셀에 "2026.10"을 숫자 2026.1로 자동 변환하는 문제 방어
+  if (sheetName === SHEET_MONTHS && /^\d{4}\.\d$/.test(s)) {
+    s = s + "0";
+  }
+  return s;
+}
+
 function _readKeyedTable(sheetName, headers) {
   const sh = _getSheet(sheetName, headers);
   const lastRow = sh.getLastRow();
@@ -128,7 +137,7 @@ function _readKeyedTable(sheetName, headers) {
   const values = sh.getRange(2, 1, lastRow - 1, 4 + MAX_CHUNKS).getValues();
   for (let i = 0; i < values.length; i++) {
     const row = values[i];
-    const key = String(row[0] || "").trim();
+    const key = _normalizeMonthKey(sheetName, row[0]);
     if (!key) continue;
     const raw = _joinChunks(row, 4);
     let parsed = null;
@@ -150,23 +159,26 @@ function _readKeyedTable(sheetName, headers) {
 
 function _upsertKeyedRow(sheetName, headers, key, dataObj, expectedHash) {
   const sh = _getSheet(sheetName, headers);
+  const normKey = _normalizeMonthKey(sheetName, key);
   const jsonStr = JSON.stringify(dataObj);
   const hash = _sha256(jsonStr);
   const now = _nowKst();
   const chunks = _splitChunks(jsonStr);
 
+  // 컬럼 A를 항상 일반 텍스트로 유지 ("2026.10" -> 2026.1 숫자 변환 방지)
+  sh.getRange("A:A").setNumberFormat("@");
+
   const lastRow = sh.getLastRow();
-  let targetRow = -1;
+  const matchingRows = [];
   let prevRev = 0;
   let prevHash = "";
   if (lastRow >= 2) {
     const keys = sh.getRange(2, 1, lastRow - 1, 4).getValues();
     for (let i = 0; i < keys.length; i++) {
-      if (String(keys[i][0] || "").trim() === String(key)) {
-        targetRow = i + 2;
-        prevRev = Number(keys[i][2] || 0);
+      if (_normalizeMonthKey(sheetName, keys[i][0]) === normKey) {
+        matchingRows.push(i + 2);
+        prevRev = Math.max(prevRev, Number(keys[i][2] || 0));
         prevHash = String(keys[i][3] || "");
-        break;
       }
     }
   }
@@ -176,11 +188,19 @@ function _upsertKeyedRow(sheetName, headers, key, dataObj, expectedHash) {
   }
 
   const nextRev = prevRev + 1;
-  const rowValues = [String(key), now, nextRev, hash].concat(chunks);
-  if (targetRow === -1) {
-    sh.appendRow(rowValues);
+  const rowValues = [normKey, now, nextRev, hash].concat(chunks);
+  if (matchingRows.length === 0) {
+    const newRow = sh.getLastRow() + 1;
+    sh.getRange(newRow, 1).setNumberFormat("@");
+    sh.getRange(newRow, 1, 1, rowValues.length).setValues([rowValues]);
   } else {
+    const targetRow = matchingRows[0];
+    sh.getRange(targetRow, 1).setNumberFormat("@");
     sh.getRange(targetRow, 1, 1, rowValues.length).setValues([rowValues]);
+    // 과거 2026.1 중복 행이 남아 있으면 아래부터 정리
+    for (let j = matchingRows.length - 1; j >= 1; j--) {
+      sh.deleteRow(matchingRows[j]);
+    }
   }
   return { conflict: false, revision: nextRev, hash: hash, updatedAt: now };
 }
@@ -234,7 +254,7 @@ function _buildManifest() {
     if (lastRow < 2) return out;
     const vals = sh.getRange(2, 1, lastRow - 1, 4).getValues();
     for (let i = 0; i < vals.length; i++) {
-      const k = String(vals[i][0] || "").trim();
+      const k = _normalizeMonthKey(name, vals[i][0]);
       if (!k) continue;
       out[k] = { updatedAt: String(vals[i][1] || ""), revision: Number(vals[i][2] || 0), hash: String(vals[i][3] || "") };
     }

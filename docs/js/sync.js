@@ -59,11 +59,21 @@ export async function pingCloud(credsOverride = null) {
   return gasGet("ping", {}, credsOverride);
 }
 
+function normalizeMonthMap(monthsObj) {
+  const out = {};
+  for (const [rawK, val] of Object.entries(monthsObj || {})) {
+    const k = /^\d{4}\.\d$/.test(rawK) ? rawK + "0" : rawK;
+    if (/^\d{4}\.\d{2}$/.test(k)) out[k] = val;
+  }
+  return out;
+}
+
 export async function pullAllFromCloud() {
   const data = await gasGet("pull_all");
+  const normMonths = normalizeMonthMap(data.months);
   const hasRemoteData =
     (Array.isArray(data.products) && data.products.length > 0) ||
-    (data.months && Object.keys(data.months).length > 0);
+    Object.keys(normMonths).length > 0;
   if (!hasRemoteData) {
     return { empty: true, serverTime: data.serverTime };
   }
@@ -71,16 +81,21 @@ export async function pullAllFromCloud() {
     {
       products: data.products || store.getMainBook().products,
       settings: data.settings || {},
-      months: data.months || {},
+      months: normMonths,
       weather: data.weather || {},
       auditLog: data.auditLog || [],
     },
     { markAllDirty: false, logSummary: "", targetBookId: "main" }
   );
-  store.state.syncMeta.monthHashes = data.monthHashes || {};
+  const normHashes = {};
+  for (const [rawK, h] of Object.entries(data.monthHashes || {})) {
+    const k = /^\d{4}\.\d$/.test(rawK) ? rawK + "0" : rawK;
+    normHashes[k] = h;
+  }
+  store.state.syncMeta.monthHashes = normHashes;
   store.state.syncMeta.lastSyncAt = data.serverTime || new Date().toISOString();
   await store.saveNow();
-  return { empty: false, serverTime: data.serverTime, months: Object.keys(data.months || {}).length };
+  return { empty: false, serverTime: data.serverTime, months: Object.keys(normMonths).length };
 }
 
 export async function pushAllToCloud(summary = "메인 전산재고 전체 클라우드 업로드") {
